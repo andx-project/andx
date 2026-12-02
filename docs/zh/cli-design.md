@@ -17,7 +17,8 @@ andx
 │   └── --sync         按 andx.toml 重新生成 Gradle 文件（Phase 1 提供）
 ├── build              构建 debug APK
 │   └── --release      构建 release
-├── run                构建 + 安装 + 启动（默认 debug + 已连接设备）
+├── run                构建 + 安装 + 启动（默认 debug）
+│   └── --device <serial>  指定设备（多设备时必需）
 ├── doctor             环境与项目健康检查
 ├── info               打印 andx 版本、缓存目录、配置来源
 ├── sdk
@@ -25,10 +26,14 @@ andx
 │   ├── install <api>  安装 platform、build-tools、platform-tools
 │   ├── update         更新已安装组件
 │   └── doctor         SDK 完整性检查（licenses、关键组件）
-└── jdk
-    ├── list           列出可用/已安装 JDK
-    ├── install <v>    安装指定版本 JDK
-    └── uninstall <v>  卸载（Phase 2）
+├── jdk
+│   ├── list           列出可用/已安装 JDK
+│   ├── install <v>    安装指定版本 JDK
+│   └── uninstall <v>  卸载（Phase 2）
+└── emulator
+    ├── list           列出 AVD
+    ├── create <name>  创建 AVD（自动安装 system-image，检测 KVM）
+    └── start <name>   启动并等待 boot 完成
 ```
 
 通用全局选项：
@@ -46,8 +51,8 @@ andx
 | 命令 | 默认行为 |
 |---|---|
 | `init hello` | 在当前目录创建 `hello/`；模板 + `andx.toml` + `gradle wrapper`；若目标已存在且非空 → 报错（除非 `--force`，Phase 2） |
-| `build` | `assembleDebug`；自动确保 JDK/SDK/Gradle；APK 输出路径打印到 stdout（按约定路径 `app/build/outputs/apk/debug/app-debug.apk` 定位，不解析 Gradle 输出） |
-| `run` | 构建后按同一约定路径定位 APK；无设备 → 打印设备选项（连接真机 / `andx emulator start`（Phase 2）/ adb 说明）并以退出码 1 结束，不阻塞；有设备 → `adb install -r` + `am start -n <app_id>/<MainActivity>` |
+| `build` | `assembleDebug`；自动确保 JDK/SDK/Gradle；APK 输出路径打印到 stdout（按约定路径 `app/build/outputs/apk/debug/app-debug.apk` 定位，不解析 Gradle 输出）；`--release` 需要 andx.toml `[signing]` 配置（见 project-format.md §2），未配置时报错而非静默降级 |
+| `run` | 构建后按同一约定路径定位 APK；恰好一台设备 → `adb install -r` + `aapt dump badging` 解析 launcher Activity + `am start`；多台设备 → 列出设备并提示 `--device <serial>`，退出码 1；无设备 → 交互引导创建/启动模拟器（`--yes` 自动创建默认 AVD），emulator 不可用（无 KVM）时打印设备选项并退出码 1 |
 | `doctor` | 按 toolchain.md §7 检查表逐项报告；缺失项附修复命令；最后输出整体 PASS/FAIL 摘要 |
 | `info` | 版本、`ANDX_HOME`（或默认 `~/.andx`）位置、生效配置来源（项目/全局/默认）、关键路径 |
 
@@ -97,7 +102,7 @@ andx
 - 仅以下情况才询问（且都可被 `--yes` 绕过）：
   - 磁盘空间不足的确认（首次大下载前）
   - 覆盖已存在文件（`init --sync` 场景）
-  - 接受第三方 license（但 SDK license 由 andx 预写文件自动处理，见 toolchain.md）
+  - 首次接受 Android SDK license（交互确认一次，确认后由 andx 预写哈希文件自动处理后续安装，见 security.md §7）
 - 帮助文本：每个子命令 2-3 行说明 + 示例，不罗列底层工具知识。
 
 ## 8. 文案语言
@@ -107,7 +112,6 @@ andx
 
 ## 9. 后续版本演进（不阻塞 MVP）
 
-- `andx emulator list/create/start`（Phase 2）
 - `andx add <dependency>`（Phase 3，写 version catalog + app/build.gradle.kts）
-- `andx run --device <serial>`、`--variant`
+- `andx run --variant`
 - `andx --json` 结构化输出

@@ -94,7 +94,7 @@ Key points:
 
 - `andx cache clean` (Phase 2): clears `downloads/`, `cache/`, and stale `tmp/` leftovers.
 - `andx sdk doctor` can report SDK usage and unused platform packages.
-- MVP does no automatic quota management, but checks free disk space (< 5 GB warning) before downloads.
+- MVP does no automatic quota management, but checks free disk space before downloads with scenario-based thresholds: below 5 GB free warns for the base toolchain (JDK/Gradle/SDK); below 10 GB warns when emulator system images are involved.
 
 ## 9. Multi-User / Multi-Machine (Phase 3 outlook)
 

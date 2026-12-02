@@ -17,7 +17,8 @@ andx
 │   └── --sync         Regenerate Gradle files from andx.toml (provided in Phase 1)
 ├── build              Build the debug APK
 │   └── --release      Build release
-├── run                Build + install + launch (default: debug + connected device)
+├── run                Build + install + launch (default: debug)
+│   └── --device <serial>  Select a device (required with multiple devices)
 ├── doctor             Environment & project health check
 ├── info               Print andx version, cache directory, config sources
 ├── sdk
@@ -25,10 +26,14 @@ andx
 │   ├── install <api>  Install platform, build-tools, platform-tools
 │   ├── update         Update installed components
 │   └── doctor         SDK integrity check (licenses, key components)
-└── jdk
-    ├── list           List available/installed JDKs
-    ├── install <v>    Install a JDK version
-    └── uninstall <v>  Uninstall (Phase 2)
+├── jdk
+│   ├── list           List available/installed JDKs
+│   ├── install <v>    Install a JDK version
+│   └── uninstall <v>  Uninstall (Phase 2)
+└── emulator
+    ├── list           List AVDs
+    ├── create <name>  Create an AVD (auto-installs the system-image, detects KVM)
+    └── start <name>   Start and wait for boot to complete
 ```
 
 Common global options:
@@ -46,8 +51,8 @@ Common global options:
 | Command | Default behavior |
 |---|---|
 | `init hello` | Creates `hello/` in the current dir; template + `andx.toml` + `gradle wrapper`; if the target exists and is non-empty → error (unless `--force`, Phase 2) |
-| `build` | `assembleDebug`; auto-ensures JDK/SDK/Gradle; prints the APK output path to stdout (located at the conventional path `app/build/outputs/apk/debug/app-debug.apk`; Gradle output is not parsed) |
-| `run` | Builds, then locates the APK at the same conventional path; no device → print device options (connect a real device / `andx emulator start` (Phase 2) / adb instructions) and exit with code 1, non-blocking; with device → `adb install -r` + `am start -n <app_id>/<MainActivity>` |
+| `build` | `assembleDebug`; auto-ensures JDK/SDK/Gradle; prints the APK output path to stdout (located at the conventional path `app/build/outputs/apk/debug/app-debug.apk`; Gradle output is not parsed); `--release` requires the `[signing]` section in andx.toml (see project-format.md §2) and errors when unconfigured instead of silently degrading |
+| `run` | Builds, then locates the APK at the same conventional path; exactly one device → `adb install -r` + launcher Activity resolved via `aapt dump badging` + `am start`; multiple devices → list them, hint `--device <serial>`, exit code 1; no device → interactively offer to create/start an emulator (`--yes` auto-creates a default AVD), and where emulators are unavailable (no KVM) print device options and exit code 1 |
 | `doctor` | Reports each item from the toolchain.md §7 checklist; missing items get fix commands; final overall PASS/FAIL summary |
 | `info` | Version, `ANDX_HOME` (or default `~/.andx`) location, effective config sources (project/global/default), key paths |
 
@@ -97,7 +102,7 @@ Scripts can distinguish categories by exit code; `--json` output (Phase 2) provi
 - Only these cases prompt (all bypassable with `--yes`):
   - disk space confirmation (before the first large download)
   - overwriting existing files (`init --sync` scenarios)
-  - accepting third-party licenses (SDK licenses are handled by andx writing license files automatically, see toolchain.md)
+  - first-time acceptance of the Android SDK license (one interactive confirmation; afterwards andx handles installations by pre-writing hash files, see security.md §7)
 - Help text: 2-3 lines + an example per subcommand; no underlying-tool knowledge dump.
 
 ## 8. Copy Language
@@ -107,7 +112,6 @@ Scripts can distinguish categories by exit code; `--json` output (Phase 2) provi
 
 ## 9. Future Evolution (non-blocking for MVP)
 
-- `andx emulator list/create/start` (Phase 2)
 - `andx add <dependency>` (Phase 3; writes version catalog + app/build.gradle.kts)
-- `andx run --device <serial>`, `--variant`
+- `andx run --variant`
 - `andx --json` structured output

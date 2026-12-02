@@ -13,34 +13,43 @@
 ## 2. andx.toml
 
 ```toml
+andx_version = "0.1.0"           # andx version that generated / last synced this project (maintained by andx; do not edit)
+
 [project]
 name = "hello"                  # required, matches the directory (set by init)
 app_id = "com.example.hello"    # optional, default com.example.<name>
 
 [android]
-min_sdk = 23                    # default 23
-target_sdk = 36                 # default = compile_sdk
-compile_sdk = 36                # default 36
+min_sdk = 24                    # default 24 (Compose Material3 requires >= 24)
+target_sdk = 37.2               # default = compile_sdk; integer or "37.2" both accepted
+compile_sdk = 37.2              # default 37.2 (androidx requires >= 37; minor level needed)
+# build_tools = "37.0.0"        # default derived from compile_sdk
 
 [jdk]
 version = "21"                  # default "21"; "system" = use any available system JDK
 
 [gradle]
-version = "9.7.1"               # default: latest stable compatible with AGP
+version = "9.9.3"               # default: latest stable compatible with AGP
 
 [agp]
-version = "9.3.2"               # default: current stable
+version = "9.5.3"               # default: current stable
 
 [kotlin]
-# version = "2.4.10"            # optional. AGP 9 has built-in Kotlin; empty = bundled
+# version = "2.2.10"            # optional. AGP 9 bundles Kotlin 2.2.10; empty = bundled
 
 [compose]
 enabled = true                  # default true (Phase 1 supports Compose only)
-# bom = "2026.08.00"            # optional, default current stable
+# bom = "2026.11.01"            # optional, default current stable
 
 [mirror]                        # optional; only the maven mirror is allowed at project level (see networking.md §7)
 # maven = "https://mirror.example.com/maven/google"
 # jdk / gradle mirrors are environment-level and live only in the global config.toml
+
+[signing]                        # optional; used by andx build --release when present
+store_file = "release.keystore"  # path relative to the project root
+key_alias = "release"
+store_password_env = "ANDX_STORE_PASSWORD"  # passwords are read from env vars only, never written to any file
+key_password_env = "ANDX_KEY_PASSWORD"
 ```
 
 ### Field Rules
@@ -49,6 +58,10 @@ enabled = true                  # default true (Phase 1 supports Compose only)
 - When set explicitly, andx validates compatibility (AGP ↔ Gradle ↔ JDK ↔ compileSdk) and gives actionable fix suggestions on mismatch.
 - **Only `maven` is allowed in project-level `[mirror]`**: it is written into the generated settings.gradle.kts and stays reproducible with the project; `jdk`/`gradle` mirrors affect toolchain acquisition (environment behavior) and are global-config only. Any other key at project level is a `ConfigError`.
 - When `compile_sdk` changes, andx auto-installs the matching platform package before `andx build`.
+- **`andx_version` is maintained by andx automatically**: it records the andx version that generated or last `init --sync`ed the project. When an andx upgrade changes template constants, this field detects template drift and prompts a sync for older projects; if absent, the oldest supported version is assumed and a sync prompt is issued.
+- **`compile_sdk` / `target_sdk` accept minor versions**: write `37` or `"37.2"`; when generating Gradle files this expands to `compileSdk = 37` plus `compileSdkMinor = 2`.
+- **Project-name normalization**: `init` lowercases `name` and maps `-`→`_` before deriving the `app_id`; still-illegal results (e.g. leading digit, other symbols) produce an error with a suggested valid name.
+- **`[signing]` is optional**: without it, `andx build --release` errors and points at signing configuration (no silent debug-signing fallback); passwords are referenced via environment variables only — andx never stores or logs plaintext.
 - Future fields (Phase 3): `[dependencies]`, lockfile reference (see §5).
 
 ## 3. Generated Project Structure (single-module Compose template)
@@ -109,8 +122,9 @@ hello/
 | `kotlin.version` (optional) | libs.versions.toml `kotlin` + buildscript classpath |
 | `compose.enabled` | whether compose plugin & deps are added |
 | `mirror.maven` | settings.gradle.kts repository list |
+| `[signing]` | app/build.gradle.kts `signingConfigs` + `buildTypes.release` |
 
-**Conflict rule**: andx.toml is the source of truth. When `andx build` detects generated files out of sync with andx.toml, it errors and suggests `andx init --sync` (Phase 1 provides `--sync` to regenerate; implementation will decide between silent regeneration and prompting — leaning toward prompting with file backup).
+**Conflict rule**: andx.toml is the source of truth, but **only over managed regions**. Fragments maintained by andx in generated files are wrapped in `// andx:managed-begin` / `// andx:managed-end` comments (versions, SDK levels, signing, repository lists, and other mapped content); the `dependencies` block and everything else belong to the user and are never rewritten by andx. Each managed region carries a `// andx:managed-hash: <sha256[:16]>` comment recording the hash of its canonical content, used to detect user edits and template drift. When `andx build` detects a managed region out of sync with andx.toml, it errors and suggests `andx init --sync`; `--sync` rewrites only managed regions and backs up the original file first.
 
 ## 5. Lockfile Decision
 

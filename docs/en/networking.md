@@ -39,8 +39,9 @@ Behavior:
 
 1. Cache hit at `cache/dlcache/<hash>` with valid checksum → copy directly, zero network (usable offline).
 2. Otherwise download to `downloads/<hash>.part` (`.part` suffix avoids mistaking it for complete).
-3. After download, verify checksum → move into `cache/dlcache/` → return the cached path.
-4. Verification failure → delete `.part`, raise `NetworkError(ChecksumMismatch)` (with expected/actual values).
+3. On retry with an existing `.part`, send `Range: bytes=<downloaded>-` to resume; if the server replies 200 (no Range support), restart from scratch. Resume is the default path for 1 GB+ emulator system images.
+4. After download, verify checksum → move into `cache/dlcache/` → return the cached path.
+5. Verification failure → delete `.part`, raise `NetworkError(ChecksumMismatch)` (with expected/actual values).
 
 ## 4. Proxy
 
@@ -85,7 +86,7 @@ maven = "https://mirror.example.com/maven/google"
 ```
 
 - Mapping rule: Downloader does **host replacement** for `jdk`/`gradle` (host/prefix replaced with the mirror address, path preserved), keeping checksum semantics intact.
-- The Maven mirror is special: it applies to the **generated project's** `pluginManagement`/`dependencyResolutionManagement` repository list. When selecting a mirror, andx checks that it covers both Google Maven and Maven Central (warns otherwise).
+- The Maven mirror is special: it applies to the **generated project's** `pluginManagement`/`dependencyResolutionManagement` repository list. When selecting a mirror, andx checks that it covers Google Maven, Maven Central, and the Gradle Plugin Portal together (the generated `pluginManagement` includes `gradlePluginPortal()`); incomplete coverage produces a warning explaining the consequence (plugin resolution still hits official sources and may be blocked by the network).
 - Automatic fallback to official sources when the mirror is unreachable (unless `strict_mirror = true`).
 
 ## 8. Verification & Metadata Sources

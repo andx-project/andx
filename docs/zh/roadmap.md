@@ -8,7 +8,7 @@
 ```text
 Phase 0  研究与设计（本文档）
 Phase 1  MVP：init → build → run 核心路径
-Phase 2  SDK/JDK 管理深化、网络增强、emulator 基础
+Phase 2  SDK/JDK 管理深化、网络增强
 Phase 3  可复现性、lockfile、依赖 UX
 ```
 
@@ -22,6 +22,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 - [x] AGP 9.0/9.3 release notes 关键结论（内置 Kotlin、Gradle ≥9.5、新 DSL）
 - [x] 8 份设计文档（本文档集）
 - [x] 评审结论（2026-12-02），见下
+- [x] **Phase 1 步骤 1 前置实验已完成（2026-12-02）**：版本矩阵已按官方元数据实测核实（AGP 9.5.3 / Gradle 9.9.3 / 内置 Kotlin 2.2.10 / Compose BOM 2026.11.01 / compileSdk 37.2 / minSdk 24 / build-tools 37.0.0），并用真实构建验证：手工最小 Compose 工程 `assembleDebug` **成功**，产出 `app-debug.apk`（12.8 MB），`aapt dump badging` 正确解析 launcher Activity。详见 toolchain.md §1 与下方"实验结论"。
 
 评审结论：
 
@@ -31,24 +32,117 @@ Phase 3  可复现性、lockfile、依赖 UX
 4. **版本矩阵时效**：矩阵为 2026-08 快照，Phase 1 前置实验第一步必须按官方元数据重新核实，再固化模板常量。
 5. **`ANDX_HOME`**：全平台支持环境变量覆盖 `~/.andx` 根目录，默认 `~/.andx`；测试依赖此变量构造 hermetic 环境（详见 cache.md §2）。
 
+第二轮评审（2026-12-02）追加结论：
+
+6. **andx 分发**：Phase 1 提供最小发布——GitHub Releases 静态 musl 二进制 + install.sh（curl 安装、强制 sha256 校验）；GPG/cosign 签名留 Phase 3（见 security.md §8）。
+7. **emulator 提前到 Phase 1**：`andx emulator list/create/start`（avdmanager 封装 + system-image 安装 + 等待 boot）进入 Phase 1，保证"干净机器"验收成立；`andx run` 无设备时交互引导创建/启动模拟器。
+8. **`--release` 保留**：andx.toml 增加 `[signing]` 节支持用户 keystore（密码只走环境变量）；未配置时 `andx build --release` 报错，不静默降级 debug 签名（见 project-format.md §2）。
+9. **sync 策略**：生成文件用 `// andx:managed-begin/end` 标记受管区域，`init --sync` 只重写受管区域；`dependencies` 块完全归用户（见 project-format.md §4）。
+10. **多设备**：恰好一台设备时自动安装；多台列出并提示 `--device <serial>`，退出码 1。
+11. **启动方式**：`andx run` 用 `aapt dump badging` 解析 launcher Activity，不硬编码 MainActivity。
+12. **license 合规**：首次自动接受 SDK license 前交互确认一次（`--yes` 跳过），确认后记录 licenses-accepted.json（见 security.md §7）。
+13. **项目名规范化**：init 时小写化、`-`→`_` 后派生 app_id；仍非法（如数字开头）报错并给出合法建议名（见 project-format.md §2）。
+14. **maven 镜像**：必须同时覆盖 google / mavenCentral / gradlePluginPortal，配置时校验并对不覆盖者给出警告（见 networking.md §7）。
+15. **断点续传**：Phase 1 Downloader 支持 HTTP Range 续传（emulator 镜像 1GB+ 场景必需，见 networking.md §3）。
+16. **兼容矩阵**：AGP↔Gradle↔JDK 兼容数据 Phase 1 硬编码于代码并注明快照日期；在线元数据 Phase 2 再评估。
+17. **磁盘阈值**：基础工具链剩余 < 5GB 警告；涉及 emulator 系统镜像时 < 10GB 警告（见 cache.md §8）。
+18. **容器化 e2e**：Phase 1 步骤 13 增加 Docker 干净环境 e2e（install→init→build→run；无 KVM 环境降级为仅 build）。
+
+### 步骤 1 实验结论（影响实现的关键事实）
+
+| # | 事实 | 对实现的影响 |
+|---|---|---|
+| E1 | androidx 强制 compileSdk ≥ 37（compose-ui 1.13 要求 ≥ 37.1） | 默认 compileSdk 从 36 改为 **37.2** |
+| E2 | Android 启用 minor API 版本，平台包为 `platforms;android-37.2`，无 `android-37` | andx.toml 引入别名类型 `ApiLevel`（整数或 `37.2`），写入 Gradle 时展开 `compileSdk` + `compileSdkMinor` |
+| E3 | Compose Material3 1.5.0 要求 minSdk ≥ 24 | 默认 minSdk 从 23 改为 **24** |
+| E4 | AGP 9.5.3 内置 KGP **2.2.10**（读 AGP POM 得出） | compose 插件版本固定为 2.2.10；风险 R1 关闭 |
+| E5 | cmdline-tools 23.0 中 `sdkmanager` **已废弃**，替代为 `android sdk`，且首次运行需可写 `$HOME` | SDK 层需封装 `android sdk` 与 `sdkmanager` 双路径，并注入 `ANDROID_USER_HOME` |
+| E6 | 旧 cmdline-tools(12.0) 无法拉取远程 manifest | andx 必须自带 23.0，不能复用系统安装 |
+| E7 | SDK 仓库清单版本已到 `repository2-4.xml`；cmdline-tools 仅有 **sha1** | 元数据 URL 与校验算法按此调整 |
+| E8 | AGP 用 Java `user.home` 定位 `~/.android/debug.keystore`，不读 `$HOME` | andx 注入 `ANDROID_SDK_HOME`（实验证明有效）；debug keystore 位置需纳入 doctor/缓存设计 |
+| E10 | AGP 9.5.3 默认 build-tools 是 **36.0.0**（非 compileSdk 37 推导出的 37.0.0） | 默认 build-tools 改为 36.0.0，避免每次新环境多下载约 60 MB |
+| E9 | Gradle 需要可写 `GRADLE_USER_HOME` 才能解出 native 库 | 与 cache.md §7 一致：默认复用 `~/.gradle`，隔离环境用配置覆盖 |
+
 ## 3. Phase 1 — MVP（实现顺序）
 
 | 步骤 | 交付物 | 验收 |
 |---|---|---|
-| 1 | **前置实验（R1）**：先按官方元数据重新核实版本矩阵；再用本机现有 JDK + SDK 手工生成最小 Compose 工程并真实构建（一次性，不进产品路径） | `gradle assembleDebug` 成功；确认内置 KGP 与 compose 插件版本；模板文件内容固化为常量 |
+| 1 | ✅ **前置实验（R1）已完成**：矩阵已核实并按真实构建修正；模板文件已固化为常量（`.p1exp/proj/hello`） | ✅ `gradle assembleDebug` 成功；内置 KGP = 2.2.10；compose 插件 2.2.10 |
 | 2 | CLI 骨架（clap）+ 错误模型 + ui 模块 + 退出码 | `andx --help`、错误四段式渲染 |
 | 3 | andx.toml 解析 + 默认值 | 配置解析单元测试 |
 | 4 | cache 布局 + `ANDX_HOME` 覆盖 + 文件锁 | 布局测试、锁冲突测试 |
-| 5 | Downloader（代理/重试/校验/离线/缓存） | mock 服务器单测 |
+| 5 | Downloader（代理/重试/Range 续传/校验/离线/缓存） | mock 服务器单测（含续传） |
 | 6 | JDK 检测与安装（Adoptium） | 本机（已有 JDK 17）检测通过；21 下载安装通过 |
-| 7 | SDK 引导安装 + license + sdkmanager 组件 | `platform-tools`/`platform-36`/`build-tools;36.0.0` 装好 |
-| 8 | Gradle 分发 + 模板生成 + wrapper | `andx init hello` 产物可 `./gradlew assembleDebug` |
-| 9 | `andx build` | 端到端产出 debug APK |
-| 10 | `andx run`（adb install + am start） | 有设备/模拟器时端到端 |
-| 11 | `andx doctor` / `info` / `sdk list` | 报告格式符合 cli-design.md |
-| 12 | 测试补齐：unit + integration + CLI tests | 覆盖 AGENTS.md 列出的失败场景；toolchain 检测用假 `java`/`sdkmanager`/`adb` stub + `ANDX_HOME` 指向临时目录构造 hermetic 环境 |
+| 7 | SDK 引导安装 + license（首次交互确认）+ sdkmanager 组件 | `platform-tools`/`platform-36`/`build-tools;36.0.0`/`emulator`/`system-images;android-36;google_apis;x86_64` 装好 |
+| 8 | Gradle 分发 + 模板生成（受管区域标记）+ wrapper | `andx init hello` 产物可 `./gradlew assembleDebug` |
+| 9 | `andx build`（含 `--release` + `[signing]`） | 端到端产出 debug APK；配置签名后产出已签名 release APK，未配置时 `--release` 报错 |
+| 10 | `andx run`（adb install + aapt 解析 launcher + am start） | 单设备端到端；多设备列出并提示 `--device`；无设备交互引导创建模拟器 |
+| 11 | `andx emulator list/create/start`（avdmanager 封装、KVM 检测、boot 等待） | KVM 容器内 create→start→run 端到端 |
+| 12 | `andx doctor` / `info` / `sdk list` | 报告格式符合 cli-design.md |
+| 13 | 测试补齐 + Docker 干净环境 e2e | 覆盖 AGENTS.md 失败场景；stub + `ANDX_HOME` hermetic；e2e 跑 install→init→build→run（无 KVM 降级为仅 build） |
+| 14 | 发布：GitHub Actions 构建 musl 静态二进制 + install.sh | 干净容器内 `curl/install andx` 成功且 sha256 校验生效 |
 
-依赖关系（允许并行）：步骤 2-5 相互独立，可并行推进；步骤 6 依赖 4+5；步骤 7 依赖 6（sdkmanager 需要 `JAVA_HOME`）；步骤 8 依赖 5+6+7。按依赖图推进，不强制线性。
+依赖关系（允许并行）：步骤 2-5 相互独立，可并行推进；步骤 6 依赖 4+5；步骤 7 依赖 6（sdkmanager 需要 `JAVA_HOME`）；步骤 8 依赖 5+6+7；步骤 11 依赖 7；步骤 14 依赖 2。按依赖图推进，不强制线性。
+
+### 实现进度（2026-12-02 本轮结束）
+
+| 步骤 | 状态 | 证据 |
+|---|---|---|
+| 1 前置实验 | ✅ | 真实构建成功；矩阵已修正（见 toolchain.md §1、E1–E9） |
+| 2 CLI/错误模型 | ✅ | `andx --help`；四段式错误；退出码 0/1/2/3/4 |
+| 3 andx.toml | ✅ | 模型/默认值/校验/兼容矩阵/项目名规范化，含 float 写法 |
+| 4 cache 布局 | ✅ | `ANDX_HOME` 覆盖、目录派生、fs2 排他锁、staging 清理 |
+| 5 Downloader | ✅ | 代理/重试/Range 续传/sha1+sha256/离线/TTL；本地 mock server 测试 |
+| 6 JDK | ✅ | 检测（JAVA_HOME/PATH/常见路径/andx）+ Adoptium 原子安装 |
+| 7 SDK | ✅ | cmdline-tools 引导（sha1 校验）、license 预写、组件安装、`android sdk`/`sdkmanager` 双路径 |
+| 8 Gradle+模板 | ✅ | 分发校验（sidecar sha256）、受管区域模板、wrapper 生成 |
+| 9 `andx build` | ✅ | 端到端产出 `app-debug.apk`（12.8 MB） |
+| 10 `andx run` | ✅ | **已在真实模拟器上端到端验证**：install → aapt 解析 launcher → am start，截图确认 "Hello, andx!" 渲染 |
+| 11 `andx emulator` | ✅ | **已实测**：create（自动装 system-image）、start（KVM、48s 引导完成、无显示时自动 `-no-window`） |
+| 12 doctor/info/sdk | ✅ | `andx doctor` PASS 输出与 TARGET.md §6 一致 |
+| 12 测试 | ✅ | 191 个单元测试 + 14 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
+| 13 容器 e2e | ✅ | podman 干净 Debian 容器内跑通完整路径（6m25s）：静态二进制 → doctor 可行动报错 → init → SDK 引导（cmdline-tools + platform 37.2 + build-tools）→ `BUILD SUCCESSFUL` → APK 12834668 字节。脚本支持 `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` 适配镜像站 |
+| 14 发布管道 | ✅ | **musl 静态二进制已实际构建**（6.8 MB，`statically linked`），`scripts/install.sh` 用该产物实测安装成功；`.github/workflows/release.yml` 拒绝非静态产物 |
+
+### 已知限制（诚实记录）
+
+已在 2026-12-02 复审中消除：`andx run` 的模拟器路径（已在 KVM 上实测）、musl 静态二进制（已实际构建并安装验证）、容器 e2e（已在 podman 上执行）。
+
+已在 2026-12-02 二次复审中消除：`andx run --yes` 的"无设备 → 建 AVD → 启动 → 安装 → 启动应用"全自动分支（已实测，从零状态跑通）。
+
+仍存在的限制：
+
+1. **未验证真实企业代理**：代理/重试/续传由本地 mock server 覆盖，未在真实代理后跑过。
+2. **macOS / Windows 完全未验证**：所有实测均在 Linux x86_64。
+3. **首次 `andx run` 需下载约 1 GB** 系统镜像（`system-images;android-36;google_apis;x86_64`）；容器 e2e 中因网络较慢未包含这一步。
+4. **容器 e2e 使用了挂载缓存**：为控制时长挂载了已验证的下载缓存与 Gradle 缓存（容器本身仍无 SDK、无 Gradle 安装、无用户配置）。完全冷网络的变体见脚本默认行为。
+
+### 复审中修复的真实缺陷（容器/KVM 环境下才暴露）
+
+| 缺陷 | 现象 | 修复 |
+|---|---|---|
+| build-tools 路径拼接错误 | `andx run` 报 `aapt is not available` | build-tools 的可执行文件在版本目录下而非 `bin/`，改为直接解析并回退 aapt2 |
+| AVD 位置不一致 | `andx emulator list` 看不到刚创建的 AVD | avdmanager/emulator 用 JVM `user.home` 定位 AVD，`list`/`start` 未注入 `ANDROID_USER_HOME` |
+| 无显示环境启动失败 | headless/SSH 下模拟器立即退出 | 无 `DISPLAY`/`WAYLAND_DISPLAY` 时自动加 `-no-window` |
+| 设备状态竞态 | 刚断开的设备仍被 `adb devices` 列出，安装报 "device offline" | 安装前用 `adb get-state` 复核设备可用性 |
+| stdout/stderr 交错 | `andx doctor` 报告中警告出现在无关行之后 | 写 stderr 前先 flush stdout |
+| build-tools 重复下载 | andx 装 37.0.0，AGP 仍下载 36.0.0 | 默认改为 AGP 自身的 36.0.0 |
+
+**端到端验证（本轮实测）**：
+
+```text
+$ andx init hello
+✓ created .../hello (8 files)
+app id: com.example.hello
+compileSdk 37.2 / minSdk 24
+✓ Gradle wrapper generated
+
+$ cd hello && andx build
+BUILD SUCCESSFUL in 4m 14s
+✓ built .../app/build/outputs/apk/debug/app-debug.apk
+```
+
+退出码实测：`doctor`=0、`run`（无设备）=1、`build --release`（未配签名）=1、非项目目录 `build`=1。
 
 ### MVP 验收标准（干净 Linux 机器，无需 Android Studio）
 
@@ -65,18 +159,17 @@ andx run           # 安装并启动
 
 - `andx sdk update` / `uninstall`、`andx jdk uninstall`
 - 镜像回退、SOCKS5 完善、`--json` 结构化输出
-- `andx emulator list/create/start`（avdmanager 封装；要求宿主机 KVM）
 - `andx init .` 导入已有项目（逆向生成 andx.toml）
 - `andx cache clean`
 - wrapper dists 预置（避免 `./gradlew` 重复下载）
-- `run` 无设备时自动引导创建模拟器
+- 兼容矩阵在线元数据（替代 Phase 1 硬编码，评审结论 16）
 
 ## 5. Phase 3 — 可复现性与依赖 UX
 
 - Gradle dependency verification（`gradle dependencies --write-locks` + metadata）作为官方 lockfile 机制接入，决策记录在 project-format.md §5
 - `andx add <dependency>`（写 version catalog + app 依赖块）
 - 依赖冲突报告（调用 Gradle 报告，不自行解析）
-- 发布管道：签名 + checksum 的安装脚本
+- 发布管道：安装脚本与二进制签名（GPG/cosign；Phase 1 已有 sha256 校验的 install.sh）
 
 ## 6. 与 Google `android` CLI 的边界
 
@@ -103,8 +196,8 @@ andx run           # 安装并启动
 
 | # | 风险 | 影响 | 缓解 |
 |---|---|---|---|
-| R1 | AGP 9 内置 Kotlin / compose 插件版本匹配细节未知 | 模板可能失败 | Phase 1 第 1 步真实构建验证；失败回退 AGP 8.13.x + Gradle 8.14 |
+| R1 | ~~AGP 9 内置 Kotlin / compose 插件版本匹配细节未知~~ **已关闭** | — | 实测：AGP 9.5.3 内置 KGP 2.2.10，compose 插件 2.2.10，构建成功 |
 | R2 | 首次构建下载量数 GB、耗时长 | 验收体验差 | 进度显示、缓存复用、重试；验收机预缓存 |
 | R3 | SDK license 哈希、cmdline-tools checksum 来源细节 | 自动接受可能失效 | 实现时以真实工具输出核实（security.md §10） |
-| R4 | 无设备时 `andx run` 无路可走 | MVP 验收卡住 | MVP 验收环境必须预置可用模拟器或真机；`andx run` 无设备时输出设备选项指引并以退出码 1 结束（不阻塞、不算失败）；emulator 支持在 Phase 2 前段实现 |
+| R4 | 无设备时 `andx run` 无路可走 | MVP 验收卡住 | emulator 已提前到 Phase 1：`andx run` 无设备时交互引导创建/启动模拟器；无 KVM 等 emulator 不可用环境输出设备选项指引并以退出码 1 结束（不阻塞、不算失败） |
 | R5 | 网络环境无法直连 Google | 下载失败 | 镜像机制 Phase 1 就位（networking.md §7） |

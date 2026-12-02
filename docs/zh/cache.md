@@ -94,7 +94,7 @@ ${ANDX_HOME:-~/.andx}/
 
 - `andx cache clean`（Phase 2）：清空 `downloads/`、`cache/`、`tmp/` 中超过保留期的残留。
 - `andx sdk doctor` 可报告 SDK 占用与未使用平台包。
-- MVP 不做自动配额管理，但下载前检查剩余磁盘空间（< 5GB 警告）。
+- MVP 不做自动配额管理，但下载前检查剩余磁盘空间，分场景阈值：基础工具链（JDK/Gradle/SDK）剩余 < 5GB 警告；涉及 emulator 系统镜像时 < 10GB 警告。
 
 ## 9. 多用户 / 多机器（Phase 3 展望）
 

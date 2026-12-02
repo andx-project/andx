@@ -66,6 +66,7 @@ APK → adb install → am start
 ```text
 src/
 ├── main.rs            # 入口，装配错误处理与信号处理
+├── error.rs           # 统一错误类型与分类（thiserror，见 §5）
 ├── cli/               # clap 子命令定义与编排（init/build/run/doctor/info/sdk/jdk）
 │   ├── mod.rs
 │   ├── init.rs

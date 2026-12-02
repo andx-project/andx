@@ -13,34 +13,43 @@
 ## 2. andx.toml
 
 ```toml
+andx_version = "0.1.0"           # 生成/最近 sync 该项目的 andx 版本（由 andx 自动维护，用户不应手改）
+
 [project]
 name = "hello"                  # 必填，与目录名一致（由 init 生成）
 app_id = "com.example.hello"    # 可选，默认 com.example.<name>
 
 [android]
-min_sdk = 23                    # 默认 23
-target_sdk = 36                 # 默认 = compile_sdk
-compile_sdk = 36                # 默认 36
+min_sdk = 24                    # 默认 24（Compose Material3 要求 ≥ 24）
+target_sdk = 37.2               # 默认 = compile_sdk；整数或 "37.2" 均可
+compile_sdk = 37.2              # 默认 37.2（androidx 要求 ≥ 37；minor 版本必需）
+# build_tools = "37.0.0"        # 默认由 compile_sdk 派生
 
 [jdk]
 version = "21"                  # 默认 "21"；"system" 表示用系统任意可用版本
 
 [gradle]
-version = "9.7.1"               # 默认：与 AGP 兼容的最新稳定版
+version = "9.9.3"               # 默认：与 AGP 兼容的最新稳定版
 
 [agp]
-version = "9.3.2"               # 默认：当前稳定版
+version = "9.5.3"               # 默认：当前稳定版
 
 [kotlin]
-# version = "2.4.10"            # 可选。AGP 9 内置 Kotlin，留空用内置版本
+# version = "2.2.10"            # 可选。AGP 9 内置 Kotlin 2.2.10，留空即用内置版本
 
 [compose]
 enabled = true                  # 默认 true（Phase 1 只支持 Compose 模板）
-# bom = "2026.08.00"            # 可选，默认当前稳定版
+# bom = "2026.11.01"            # 可选，默认当前稳定版
 
 [mirror]                        # 可选；项目级仅允许 maven 镜像（详见 networking.md §7）
 # maven = "https://mirror.example.com/maven/google"
 # jdk / gradle 镜像属于环境级配置，只能写在全局 config.toml
+
+[signing]                        # 可选；配置后 andx build --release 使用
+store_file = "release.keystore"  # 相对项目根的路径
+key_alias = "release"
+store_password_env = "ANDX_STORE_PASSWORD"  # 密码只从环境变量读取，不写入任何文件
+key_password_env = "ANDX_KEY_PASSWORD"
 ```
 
 ### 字段规则
@@ -49,6 +58,10 @@ enabled = true                  # 默认 true（Phase 1 只支持 Compose 模板
 - 显式指定时 andx 负责校验兼容性（AGP ↔ Gradle ↔ JDK ↔ compileSdk），不匹配给出可执行的修正建议。
 - **`[mirror]` 项目级只允许 `maven`**：它被写入生成的 settings.gradle.kts，随项目一起可复现；`jdk`/`gradle` 镜像影响工具链获取，属于环境行为，只允许写在全局配置。项目级出现其他键时报 `ConfigError`。
 - `compile_sdk` 改变时，`andx build` 前 andx 自动安装对应 platform 包。
+- **`andx_version` 由 andx 自动维护**：记录生成或最近一次 `init --sync` 时的 andx 版本。andx 升级导致模板常量变化时，用它检测模板漂移并对老项目提示 sync；缺失时按最老支持版本处理并提示。
+- **`compile_sdk` / `target_sdk` 支持 minor 版本**：写整数 `37` 或字符串 `"37.2"` 均可；写入 Gradle 时展开为 `compileSdk = 37` + `compileSdkMinor = 2`。
+- **项目名规范化**：`init` 时 `name` 小写化、`-`→`_` 后派生 `app_id`；规范化后仍非法（如数字开头、含其他符号）→ 报错并给出合法建议名。
+- **`[signing]` 可选**：未配置时 `andx build --release` 报错并提示配置签名（不静默使用 debug 签名）；密码只支持环境变量引用，andx 不存储、不记录明文。
 - 未来字段（Phase 3）：`[dependencies]`、lockfile 引用（见 §5）。
 
 ## 3. 生成的项目结构（单模块 Compose 模板）
@@ -109,8 +122,9 @@ hello/
 | `kotlin.version`（可选） | libs.versions.toml `kotlin` + buildscript classpath |
 | `compose.enabled` | 是否加入 compose 插件与依赖 |
 | `mirror.maven` | settings.gradle.kts 仓库列表 |
+| `[signing]` | app/build.gradle.kts `signingConfigs` + `buildTypes.release` |
 
-**冲突规则**：andx.toml 是事实源。`andx build` 检测到生成文件与 andx.toml 不一致时，报错并提示运行 `andx init --sync`（Phase 1 提供 `--sync` 重新生成；实现时评估"静默重新生成" vs "提示"，倾向提示 + 备份原文件）。
+**冲突规则**：andx.toml 是事实源，但**只管辖受管区域**。生成文件中由 andx 维护的片段用 `// andx:managed-begin` / `// andx:managed-end` 注释标记（版本号、SDK levels、signing、仓库列表等映射内容）；`dependencies` 块与其余内容由用户拥有，andx 永不重写。受管区域内附 `// andx:managed-hash: <sha256[:16]>` 注释记录规范化内容的哈希，用于检测用户手改与模板漂移。`andx build` 检测到受管区域与 andx.toml 不一致时，报错并提示运行 `andx init --sync`；`--sync` 只重写受管区域，重写前备份原文件。
 
 ## 5. Lockfile 决策
 

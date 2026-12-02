@@ -39,8 +39,9 @@ pub struct Downloader {
 
 1. 命中 `cache/dlcache/<hash>` 且校验通过 → 直接复制，零网络（离线可复用）。
 2. 否则下载到 `downloads/<hash>.part`（`.part` 后缀，避免误认完成）。
-3. 下载完成后校验 checksum → 移入 `cache/dlcache/` → 返回缓存路径。
-4. 校验失败 → 删除 `.part`，抛出 `NetworkError(ChecksumMismatch)`（附期望值/实际值）。
+3. 重试时若 `.part` 已存在，发送 `Range: bytes=<已下载>-` 请求续传；服务器返回 200（不支持 Range）则从头下载。emulator 系统镜像（1GB+）场景下续传是默认路径。
+4. 下载完成后校验 checksum → 移入 `cache/dlcache/` → 返回缓存路径。
+5. 校验失败 → 删除 `.part`，抛出 `NetworkError(ChecksumMismatch)`（附期望值/实际值）。
 
 ## 4. 代理
 
@@ -85,7 +86,7 @@ maven = "https://mirror.example.com/maven/google"
 ```
 
 - 映射规则：Downloader 对 `jdk`/`gradle` 做**主机替换**（URL 的 host/前缀替换为镜像地址，路径尽量保持），保证 checksum 语义不变。
-- Maven 镜像比较特殊：作用于**生成项目**的 `pluginManagement`/`dependencyResolutionManagement` 仓库列表。选择镜像时 andx 负责检查其是否同时覆盖 Google Maven 与 Maven Central（否则给出警告）。
+- Maven 镜像比较特殊：作用于**生成项目**的 `pluginManagement`/`dependencyResolutionManagement` 仓库列表。选择镜像时 andx 负责检查其是否同时覆盖 Google Maven、Maven Central 与 Gradle Plugin Portal（生成项目的 `pluginManagement` 含 `gradlePluginPortal()`）；不覆盖 pluginPortal 时给出警告并说明后果（插件解析仍走官方源，可能被网络阻断）。
 - 镜像不可用时自动回退官方源（除非配置 `strict_mirror = true`）。
 
 ## 8. 校验与元数据来源

@@ -3,31 +3,44 @@
 > 状态：Phase 0 评审通过（2026-12-02）
 > 关联文档：[architecture.md](architecture.md)、[cache.md](cache.md)、[security.md](security.md)
 
-## 1. 版本矩阵（2026-08 在线核实）
+## 1. 版本矩阵（2026-12-02 前置实验实测验证）
+
+下表已由 Phase 1 步骤 1 的真实构建验证（最小 Compose 工程 `assembleDebug` 成功），不是撰写时推测。
 
 | 组件 | 版本 | 说明 |
 |---|---|---|
-| AGP | 9.3.2 | 当前稳定版；最大支持 API 37 |
-| Gradle | 9.7.1 | ≥ AGP 9.3 要求的最低 9.5.0 |
-| Kotlin | 内置（built-in Kotlin） | AGP 9 内置 KGP，无需应用 `org.jetbrains.kotlin.android`；Kotlin 2.4.10 为可选显式升级 |
-| Compose BOM | 2026.08.00 | Google Maven 最新 |
-| JDK | 21（andx 默认） | AGP/Gradle 最低 17 |
-| compileSdk / targetSdk | 36 | 最新 platform 包 `platforms;android-36` |
-| build-tools | 36.0.0 | AGP 9.x 默认版本 |
-| platform-tools | 最新 | 包含 adb |
-| commandline-tools | `..._latest.zip` | 版本化 URL 带 `_latest`，仓库 XML 提供各构建的 checksum |
+| AGP | 9.5.3 | 当前稳定版（9.6 仅有 alpha）；最大支持 API 37 |
+| Gradle | 9.9.3 | 当前稳定版；要求 ≥ 9.5.0 |
+| Kotlin | 2.2.10（AGP 内置） | 从 AGP 9.5.3 POM 实测得到；Compose 编译器插件必须用同一版本 |
+| Compose BOM | 2026.11.01 | Google Maven 最新稳定 |
+| JDK | 21（andx 默认） | AGP 最低 17；Gradle 9.9 实测可在 JDK 25 上运行，上限 25 |
+| compileSdk | **37.2** | Android 已启用 minor API 版本；包名为 `platforms;android-37.2` |
+| minSdk | **24** | Compose Material3 1.5.0 要求 ≥ 24（23 会构建失败） |
+| targetSdk | 37.2 | 默认等于 compileSdk |
+| build-tools | **36.0.0** | **AGP 9.5.3 自身默认值**（实测：仅装 37.0.0 时 AGP 仍会下载 36.0.0，故按 AGP 默认预装以避免重复下载） |
+| platform-tools | 37.0.3 | 含 adb |
+| cmdline-tools | 23.0（build 16111833） | 清单仅提供 **sha1**（`e025545c62a8e64c7559119566a569fb1dec5f60`），大小 181052239 |
+| SDK 仓库清单 | `repository2-4.xml` | v3 已过期；旧 cmdline-tools(12.0) 读 v4 清单会失败 |
 
-> 注意：本矩阵为 2026-08 **撰写时**的快照，已过期若干个月。Phase 1 前置实验（roadmap.md §3 步骤 1）的第一步必须按下列官方元数据重新核实并更新本表，再固化模板常量：
-> - AGP 版本：`dl.google.com/dl/android/maven2/com/android/application/com.android.application.gradle.plugin/maven-metadata.xml`
-> - Compose BOM：`.../androidx/compose/compose-bom/maven-metadata.xml`
-> - Gradle：`services.gradle.org/versions/current`
-> - SDK 包：`dl.google.com/android/repository/repository2-3.xml`
+### 实测中发现的关键变化（实现必须适配）
+
+1. **`sdkmanager` 已废弃**：cmdline-tools 23.0 输出 `WARNING: The SDK Manager CLI tool (sdkmanager) is deprecated. Android CLI will be used instead`，官方替代为 `android sdk`。命令仍可用，但：
+   - 首次运行会自动下载/安装 `android` CLI，需要**可写的 `$HOME` 与 `ANDROID_USER_HOME`**，否则报 `Failed to create output file / Read-only file system`；
+   - 会打印 ToS 与 metrics 提示，可用 `--no-metrics` 抑制。
+2. **包名分隔符变了**：`--list` 输出使用 `/`（`build-tools/37.0.0`、`platforms/android-37.2`），安装时 `;` 与 `/` 均可用。andx 内部统一用 `;`（兼容旧版），对外展示用 `/`。
+3. **minor API 版本**：`platforms;android-37` 不存在，只有 `platforms;android-37.2`；AGP 侧用 `compileSdk = 37` + `compileSdkMinor = 2`。
+4. **androidx 强制 compileSdk 下限**：compose-ui 1.13.0 要求 ≥ 37.1，core-ktx 1.19.1 与 lifecycle 2.11.1 要求 ≥ 37，因此 compileSdk 36 会直接构建失败。
+5. **旧 cmdline-tools 不可用**：系统自带的 12.0 无法拉取远程 manifest（`Failed to download any source lists`），andx 必须自带 23.0。
+
+> 复核方式（发布新版本前必须重跑）：AGP 版本取 `dl.google.com/dl/android/maven2/com/android/application/com.android.application.gradle.plugin/maven-metadata.xml`；Compose BOM 取 `.../androidx/compose/compose-bom/maven-metadata.xml`；Gradle 取 `services.gradle.org/versions/current`；SDK 包取 `repository2-4.xml`；内置 Kotlin 取 AGP 自身 POM 的 `kotlin-gradle-plugin` 依赖版本。
 
 ## 2. AGP 9 模板要点（已从官方 release notes 核实）
 
-- 最低 Gradle **9.5.0**、最低 JDK **17**、Build Tools **36.0.0**、最大 API **37**。
+- 最低 Gradle **9.5.0**、最低 JDK **17**、最大 API **37**。
+- **compileSdk 需要 minor 版本**：`compileSdk = 37` + `compileSdkMinor = 2`（AGP 9.5 的 `CommonExtension` 提供 `compileSdkMinor`）。
+- **build-tools 不由 compileSdk 推导**：AGP 9.5.3 默认请求 **36.0.0**（实测日志 `Install Android SDK Build-Tools 36 v.36.0.0`），模板不写 `buildToolsVersion`，andx 预装 AGP 的默认版本。
 - **内置 Kotlin**（`android.builtInKotlin=true` 默认）：无需再应用 `org.jetbrains.kotlin.android` 插件；AGP 自带 KGP 运行时依赖。
-- Compose 仍需应用 **`org.jetbrains.kotlin.plugin.compose`**，其版本必须与构建中实际使用的 KGP 版本一致（内置 KGP 版本在实现时通过构建验证确定，见风险 R1）。
+- Compose 仍需应用 **`org.jetbrains.kotlin.plugin.compose`**，版本必须与内置 KGP 一致：AGP 9.5.3 内置 **2.2.10**（已实测验证）。
 - 新 DSL（`android.newDsl=true` 默认）：`android {}` 块使用新公开接口，模板保持最简 DSL 用法即可。
 
 ## 3. JDK
@@ -42,7 +55,7 @@
 ### 3.2 版本判定
 
 - 解析 `java -version` / `javac -version` 输出的 major 版本（`openjdk version "17.0.2"` → 17）。
-- 与 andx.toml `[jdk] version` 比较：相同 → 通过；更高 → 通过（JDK 向后兼容）；更低 → 警告并可自动安装所需版本。
+- 与 andx.toml `[jdk] version` 比较：相同 → 通过；更低 → 警告并可自动安装所需版本；更高 → 仅在不高于当前 Gradle 支持的最高 JDK 版本时通过（Gradle 对运行 daemon 的 JDK major 有上限，超出会拒绝启动），超出上限 → 视同不满足，警告并可自动安装所需版本。
 
 ### 3.3 安装（ensure 阶段，仅缺失/不满足时）
 
@@ -85,7 +98,7 @@
 platform-tools
 platforms;android-36
 build-tools;36.0.0
-emulator（可选，Phase 2）
+emulator + system-images;android-36;google_apis;x86_64（andx emulator create 时安装）
 ```
 
 - 包名由 andx.toml 的 `compile_sdk`/`build_tools` 派生，不要求用户理解 sdkmanager 命名。
@@ -97,6 +110,10 @@ emulator（可选，Phase 2）
 andx sdk list       → 列出已安装 + 可用（离线时只列已安装）
 andx sdk install 36 → 安装 platform-36 及配套 build-tools
 andx sdk doctor     → 检查 SDK 完整性（licenses、关键组件）
+
+andx emulator list    → 列出 AVD
+andx emulator create  → 安装 system-image 并创建 AVD（avdmanager 封装，先检测 KVM）
+andx emulator start   → 启动并等待 boot 完成（adb wait-for-device + sys.boot_completed）
 ```
 
 ## 5. Gradle
@@ -134,10 +151,11 @@ andx run   →  [确保 + build] → adb install → am start
 | 检查项 | 通过条件 |
 |---|---|
 | OS | 支持的平台（Linux x86_64 MVP） |
-| JDK | 存在且 major ≥ 17；与 `[jdk] version` 一致或更高 |
+| JDK | 存在且 17 ≤ major ≤ 当前 Gradle 支持上限；与 `[jdk] version` 一致或更高 |
 | Android SDK | 存在且含 `platforms;android-<compile_sdk>` |
 | Build Tools | `build-tools;<build_tools>` 已安装 |
 | platform-tools | `adb` 存在 |
+| Emulator | `emulator` 与对应 system-image 已安装（`andx run` 无设备引导时需要）；KVM 可用性单独标注 |
 | Gradle | andx 分发存在或可下载；项目 wrapper 完整 |
 | AGP/Kotlin | 与 andx.toml 声明一致（生成文件可校验） |
 | license | `$SDK_ROOT/licenses/android-sdk-license` 存在 |

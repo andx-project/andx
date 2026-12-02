@@ -62,7 +62,7 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
 
 ## 7. SDK License 处理
 
-- 写入 `$SDK_ROOT/licenses/android-sdk-license` 等文件（内容为接受哈希）以跳过 `sdkmanager --licenses` 交互。
+- **首次安装 SDK 前交互确认一次**：向用户说明将代表其接受 Android SDK License（附官方条款链接），确认后写入 `$SDK_ROOT/licenses/android-sdk-license` 等文件（内容为接受哈希）以跳过 `sdkmanager --licenses` 后续交互；`--yes` 跳过确认，非 TTY 环境未带 `--yes` 时报错提示。
 - 接受的哈希**从真实 `sdkmanager --licenses` 输出核实**后硬编码，并记录到本文件附录；变更时走版本发布。
 - 在 `state/licenses-accepted.json` 记录已接受时间与版本，供 `andx sdk doctor` 检查与撤销（`andx sdk licenses reset`，Phase 2）。
 
@@ -70,7 +70,7 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
 
 - 依赖 crate 数量控制在候选清单内（AGENTS.md），新增必须论证。
 - 下载源固定为官方：Adoptium、services.gradle.org、dl.google.com；镜像仅用于替换主机，checksum 规则不变。
-- andx 自身发布物（二进制）附签名与 checksum（Phase 3 发布管道），安装脚本校验后再安装。
+- andx 自身发布物：Phase 1 起提供 GitHub Releases 静态 musl 二进制 + install.sh，安装脚本强制校验 sha256（checksum 与二进制分离发布）；GPG/cosign 签名在 Phase 3 发布管道补齐。
 
 ## 9. 日志与隐私
 

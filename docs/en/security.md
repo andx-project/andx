@@ -62,7 +62,7 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
 
 ## 7. SDK License Handling
 
-- Write `$SDK_ROOT/licenses/android-sdk-license` etc. (contents are acceptance hashes) to skip `sdkmanager --licenses` interaction.
+- **One interactive confirmation before the first SDK install**: the user is told that andx is about to accept the Android SDK License on their behalf (with a link to the official terms); after confirmation, andx writes `$SDK_ROOT/licenses/android-sdk-license` etc. (contents are acceptance hashes) to skip `sdkmanager --licenses` interaction thereafter; `--yes` skips the confirmation, and a non-TTY environment without `--yes` gets an explanatory error.
 - Acceptance hashes are **verified against real `sdkmanager --licenses` output**, then hardcoded and recorded in the appendix; changes ship with releases.
 - `state/licenses-accepted.json` records acceptance time and version for `andx sdk doctor` checks and revocation (`andx sdk licenses reset`, Phase 2).
 
@@ -70,7 +70,7 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
 
 - Dependencies stay within the candidate list in AGENTS.md; additions require justification.
 - Download sources are pinned to official ones: Adoptium, services.gradle.org, dl.google.com; mirrors only replace hosts, checksum rules unchanged.
-- andx's own releases (binaries) ship signed + checksummed (Phase 3 release pipeline); the installer verifies before installing.
+- andx's own releases: from Phase 1, static musl binaries ship on GitHub Releases with an install.sh that enforces sha256 verification (checksums published separately from binaries); GPG/cosign signing is added by the Phase 3 release pipeline.
 
 ## 9. Logging & Privacy
 

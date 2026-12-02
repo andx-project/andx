@@ -66,6 +66,7 @@ Every command runs in three phases for consistent error handling and auto-repair
 ```text
 src/
 ├── main.rs            # Entry point; error handling and signal handling
+├── error.rs           # Unified error types & classification (thiserror, see §5)
 ├── cli/               # clap subcommand definitions & orchestration (init/build/run/doctor/info/sdk/jdk)
 │   ├── mod.rs
 │   ├── init.rs
