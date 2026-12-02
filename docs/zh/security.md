@@ -1,0 +1,94 @@
+# andx 安全设计
+
+> 状态：Phase 0 评审通过（2026-12-02）
+> 关联文档：[networking.md](networking.md)、[cache.md](cache.md)
+
+## 1. 威胁模型
+
+| 威胁 | 攻击路径 | 防护 |
+|---|---|---|
+| 下载内容被篡改 | 中间人 / 恶意镜像 / DNS 劫持 | HTTPS + 独立来源的 checksum |
+| 安装损坏的组件 | 断网中断、磁盘错误 | 归档校验 + 解压后验证 |
+| 安装包被覆盖/部分写入 | 崩溃、并发 | 原子安装协议（cache.md §5） |
+| 解压路径穿越（zip slip） | 恶意 zip 归档 | 解压时拒绝 `..` 与绝对路径 |
+| 供应链投毒 | 依赖的 crate 或下载源被替换 | 依赖最小化、锁定源、校验和 |
+
+## 2. 传输安全
+
+- 所有工具链下载强制 **HTTPS**；`http://` 一律拒绝（测试除外，需显式 `insecure` 配置）。
+- TLS 使用 rustls + webpki-roots（内置 Mozilla 根 + 系统根），不受发行版证书管理影响。
+- 企业环境自定义 CA：全局配置 `[proxy] ca_cert` 支持。
+
+## 3. Checksum 策略
+
+| 下载物 | checksum | 与下载源的独立性 |
+|---|---|---|
+| JDK (Adoptium) | sha256，来自 `v3/assets` JSON | 同一主机，但 JSON 与二进制端点独立（API 层） |
+| Gradle | sha256 旁挂文件 | 与 zip 同源分发，标准做法 |
+| cmdline-tools | repository2-3.xml 中的 checksum | 与 zip 同源仓库（repository XML 独立于 zip 文件本身） |
+| SDK 组件 | sdkmanager 自带 | 信任 sdkmanager 官方行为 |
+
+- 强制校验：缺失 checksum 时**拒绝安装**并报 `NetworkError`（宁可不装，不可装错）。
+- 校验失败：删除 `.part`，按 networking.md 重试策略重试 1 次后报错。
+
+## 4. 归档解压安全
+
+- 支持的归档：`.zip`（SDK/JDK/Gradle 官方均为 zip；JDK 另有 `.tar.gz` 可作备选）。
+- 解压实现（`zip` crate）逐条目检查：
+  - 路径规范化后不得包含 `..` 前缀或绝对路径前缀；
+  - 拒绝符号链接指向解压目录之外；
+  - 总大小上限保护（防 zip bomb，按组件类型设定阈值，如 2× 期望大小）。
+- 解压到 `$ANDX_HOME/tmp/` 下的新目录，**不覆盖**已有内容。
+
+## 5. 原子安装协议
+
+严格遵循 cache.md §5 六步流程：
+
+```text
+download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → validate → rename(target)
+```
+
+- `validate` 步骤因组件而异：
+  - JDK：`bin/java -version` 可执行且输出符合预期 major 版本
+  - Gradle：`bin/gradle --version` 可执行
+  - cmdline-tools：`cmdline-tools/latest/bin/sdkmanager` 存在且可执行
+- rename 前对文件做 `fsync`（数据落盘后再切目录），防止断电导致目录结构不一致。
+
+## 6. 权限与文件属性
+
+- 解压后显式设置可执行位（`bin/java`、`bin/gradle`、`sdkmanager`、`adb` 等）；zip 常丢失 exec 位。
+- 工具链目录权限：`755`；license 与 state 目录：`700`。
+- 安装过程遵循当前 umask，不主动放宽。
+
+## 7. SDK License 处理
+
+- 写入 `$SDK_ROOT/licenses/android-sdk-license` 等文件（内容为接受哈希）以跳过 `sdkmanager --licenses` 交互。
+- 接受的哈希**从真实 `sdkmanager --licenses` 输出核实**后硬编码，并记录到本文件附录；变更时走版本发布。
+- 在 `state/licenses-accepted.json` 记录已接受时间与版本，供 `andx sdk doctor` 检查与撤销（`andx sdk licenses reset`，Phase 2）。
+
+## 8. 供应链最小化
+
+- 依赖 crate 数量控制在候选清单内（AGENTS.md），新增必须论证。
+- 下载源固定为官方：Adoptium、services.gradle.org、dl.google.com；镜像仅用于替换主机，checksum 规则不变。
+- andx 自身发布物（二进制）附签名与 checksum（Phase 3 发布管道），安装脚本校验后再安装。
+
+## 9. 日志与隐私
+
+- `state/last-error.log` 记录失败诊断；默认**不**记录网络请求 URL 的查询参数与代理凭据。
+- 代理 URL 中若含密码，写入日志前脱敏。
+- 不上报任何遥测。
+
+## 10. 附录：SDK License 接受哈希（实现时核实后填写）
+
+```text
+android-sdk-license:
+  8933bad161af4178b1185d1a37fbf41ea5269c55
+  d56f5187479451eabf01fb78af6dfcb131a6481e
+  24333f8a63b6825ea9c5514f83c2829b004d1fee
+
+android-sdk-preview-license:
+  84831b9409646a918e30573bab4c9c91346d8abd
+  504667f4c0de7af1a06de9f4b1727b84351f2910
+```
+
+> 以上为已知公开哈希，Phase 1 实现时以本机真实 `sdkmanager --licenses` 输出为准重新核实。

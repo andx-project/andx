@@ -1,0 +1,102 @@
+# andx 缓存与目录布局设计
+
+> 状态：Phase 0 评审通过（2026-12-02）
+> 关联文档：[architecture.md](architecture.md)、[security.md](security.md)、[networking.md](networking.md)
+
+## 1. 设计目标
+
+- 不要求用户设置 `JAVA_HOME` / `ANDROID_HOME` 等环境变量。
+- 多项目共享一份工具链与下载缓存，避免重复下载。
+- 明确区分：cache（可删、可重建）、用户状态（不可随意删）、版本隔离（可并存、可升级）。
+- 所有安装遵循原子协议，任何时刻目录都是完整可用的（见 §5）。
+
+## 2. 目录布局
+
+根目录默认 `~/.andx`，可用环境变量 `ANDX_HOME` 覆盖（全平台一致）。所有路径必须从该根派生，禁止硬编码 `~/.andx`；测试与隔离环境依赖此变量获得 hermetic 布局。
+
+```text
+${ANDX_HOME:-~/.andx}/
+├── toolchains/                      # 版本隔离的已安装工具（可删，重装成本 = 重新下载）
+│   ├── jdk/
+│   │   └── 21/                      #   bin/java
+│   ├── gradle/
+│   │   └── 9.7.1/                   #   bin/gradle
+│   └── android-sdk/                 #   SDK 根（ANDROID_HOME 指向这里）
+│       ├── cmdline-tools/latest/
+│       ├── platform-tools/
+│       ├── platforms/android-36/
+│       └── build-tools/36.0.0/
+├── downloads/                       # 下载归档（可删）
+│   └── <sha256(url)[:12]>.part      #   .part 表示未完成/未校验
+├── cache/                           # 非工具缓存（可删）
+│   ├── metadata/                    #   repository2-3.xml、catalog JSON 等
+│   └── dlcache/                     #   已校验归档的最终位置
+├── state/                           # 用户状态（不要随意删）
+│   ├── licenses-accepted.json       #   已接受的 SDK license 记录
+│   ├── config.toml                  #   全局配置（镜像/代理/离线偏好）
+│   └── last-error.log               #   最近一次失败诊断信息
+└── tmp/                             # 原子安装的临时区（崩溃后残留可安全删除）
+```
+
+## 3. 分类规则
+
+| 目录 | 性质 | 可删除？ | 说明 |
+|---|---|---|---|
+| `toolchains/` | 安装产物 | 可删，但删后需重装 | 按版本隔离，支持并存与原子升级 |
+| `downloads/` | 传输中间态 | 可删 | 断点重试的基础；校验通过后移入 cache |
+| `cache/` | 纯缓存 | 可删 | 任何时刻删除都不影响正确性 |
+| `state/` | 用户状态 | 不可随意删 | license 接受记录、全局配置；删除会导致重新接受 license |
+| `tmp/` | 临时 | 可删 | 崩溃清理目标 |
+
+## 4. 版本隔离与升级
+
+- 所有工具目录带完整版本号：`jdk/21`、`gradle/9.7.1`、`build-tools/36.0.0`。
+- **不使用符号链接指向"当前版本"**：避免悬空链接；andx 始终按解析出的具体版本路径执行（resolve 阶段产出确切的绝对路径）。
+- 升级 = 安装新版本目录，旧版本保留。`andx jdk uninstall 17` / `andx sdk uninstall ...`（Phase 2）负责清理。
+- Android SDK 的特殊性：sdkmanager 自身管理 `platforms/android-36` 等目录，且 `cmdline-tools/latest` 是 sdkmanager 硬性约定的目录名。SDK 的"版本隔离"由 sdkmanager 的包命名承担（`platforms/android-36` 天然并存），andx 不干预其内部布局。
+
+## 5. 原子安装协议
+
+任何工具（JDK/Gradle/cmdline-tools/SDK 组件）的安装一律遵循：
+
+```text
+1. 下载到 downloads/<hash>.part
+2. 校验 checksum（失败 → 删除 .part，报错/重试）
+3. 校验通过 → 移动到 cache/dlcache/<hash>
+4. 解压到 tmp/install-<name>-<version>-<pid>/
+5. 验证解压产物（bin/java 存在、sdkmanager 可执行等）
+6. rename 到目标版本目录（同一目标上的 rename 是原子的）
+```
+
+要点：
+
+- 目标目录存在时视为"已安装"，直接跳过（幂等）。
+- 解压/验证全部在 `tmp/` 完成，**绝不**向活动安装目录增量写入。
+- `rename` 在 POSIX 上为原子操作；Windows 使用 `fs::rename` 的覆盖语义或 `MoveFileEx`（实现时验证，见 roadmap）。
+- 每个工具目录持有 fs2 排他锁：防止两个 `andx` 进程同时安装同一版本。
+
+## 6. 并发与锁
+
+- 锁文件位于 `$ANDX_HOME/tmp/<name>.lock`（fs2 排他锁）。
+- 锁的粒度 = 具体工具版本（`jdk-21.lock`、`gradle-9.7.1.lock`、`sdk.lock`）。
+- 只锁"写"路径（ensure 阶段）；读路径（检测）不锁。
+
+## 7. Gradle 缓存（GRADLE_USER_HOME）的取舍
+
+- **默认复用系统 `~/.gradle`**：Gradle 依赖缓存、daemon、wrapper dists 都在这。理由：
+  1. 与其他工具（Android Studio、手动 gradlew）共享，避免重复下载数 GB 依赖；
+  2. 生成的项目保持"普通 Gradle 项目"语义；
+  3. daemon 复用，构建更快。
+- 全局配置提供 `gradle.user_home` 覆盖项（CI、隔离环境使用）。
+- 注意：`~/.gradle` 属于**用户状态 + 缓存混合**，andx 不负责清理，doctor 仅检测可用性。
+
+## 8. 磁盘用量与清理
+
+- `andx cache clean`（Phase 2）：清空 `downloads/`、`cache/`、`tmp/` 中超过保留期的残留。
+- `andx sdk doctor` 可报告 SDK 占用与未使用平台包。
+- MVP 不做自动配额管理，但下载前检查剩余磁盘空间（< 5GB 警告）。
+
+## 9. 多用户 / 多机器（Phase 3 展望）
+
+- 工具链是用户级共享（`~/.andx`），不打算做系统级安装（不做 `/usr/local/andx`）。
+- 可复现性由 andx.toml + 版本固定保证，缓存本身不需要跨机器同步（CI 场景由 CI 缓存机制承担）。

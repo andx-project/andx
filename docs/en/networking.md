@@ -1,0 +1,114 @@
+# andx Networking Design
+
+> Status: Phase 0 review approved (2026-12-02)
+> Related docs: [cache.md](cache.md), [security.md](security.md)
+
+## 1. Goals
+
+Network access is a **first-class citizen**. Android development is heavily network-dependent (Google Maven, Maven Central, dl.google.com, Adoptium, services.gradle.org), and direct Google access must not be assumed.
+
+All components (JDK/Gradle/SDK/metadata) obtain content **only through one unified Downloader**.
+
+## 2. Tech Choices
+
+- **HTTP client: `reqwest` (blocking mode) + `rustls`**.
+  - The MVP CLI is a sequential flow; no tokio needed; the blocking API keeps complexity low.
+  - rustls avoids an OpenSSL system dependency (static-linking friendly, consistent across platforms).
+  - features: `blocking`, `rustls-tls`, `socks` (SOCKS5), `json` (Adoptium API).
+- Exactly one place makes network requests, making proxy/retry/verify/test-doubling a single point of change.
+
+## 3. Downloader API
+
+```rust
+pub struct DownloadOptions<'a> {
+    pub url: &'a str,
+    pub expected_sha256: Option<&'a str>,  // or sha1
+    pub destination: &'a Path,             // final file path (.part managed internally)
+    pub label: &'a str,                    // progress display name
+    pub max_retries: u32,                  // default 3
+}
+
+pub struct Downloader {
+    client: reqwest::blocking::Client,
+    cache: PathBuf,                        // ~/.andx/cache/dlcache
+    progress: Arc<dyn ProgressReporter>,   // injected by the ui module
+}
+```
+
+Behavior:
+
+1. Cache hit at `cache/dlcache/<hash>` with valid checksum → copy directly, zero network (usable offline).
+2. Otherwise download to `downloads/<hash>.part` (`.part` suffix avoids mistaking it for complete).
+3. After download, verify checksum → move into `cache/dlcache/` → return the cached path.
+4. Verification failure → delete `.part`, raise `NetworkError(ChecksumMismatch)` (with expected/actual values).
+
+## 4. Proxy
+
+- **Explicitly read environment variables** and build `reqwest::Proxy` (reqwest does not read them automatically; assembly is manual):
+  - `HTTP_PROXY` / `http_proxy`
+  - `HTTPS_PROXY` / `https_proxy`
+  - `ALL_PROXY` / `all_proxy` (generic, incl. SOCKS5: `socks5://host:port`)
+  - `NO_PROXY` / `no_proxy` (domain list, mapped to `Proxy::no_proxy`)
+- Both cases are read, lowercase preferred (Linux convention; macOS/Windows usually uppercase only — supporting both is harmless).
+- Selection: HTTPS URLs use HTTPS_PROXY, otherwise HTTP_PROXY; ALL_PROXY is the fallback.
+- No legacy "http proxy vs https proxy" heuristics; standard semantics only.
+- Global config can override explicitly: `[proxy] http/https/socks5/no_proxy`, taking precedence over environment variables.
+
+## 5. Timeout & Retry
+
+- Connect timeout: 30s (configurable).
+- No hard overall read timeout (large files like the ~200 MB SDK zip), bounded by retry limits.
+- Retry: default 3 attempts, exponential backoff (1s → 2s → 4s), only for retryable errors (connect failure, timeout, 5xx, checksum-failed rebuild).
+- Checksum failures also retry (at most 1 extra attempt, preventing infinite loops).
+- Progress: files over 5 MB show progress (indicatif optional; MVP prints percentage lines to avoid a new dependency).
+
+## 6. Offline Mode
+
+- Triggered by `--offline` flag or `ANDX_OFFLINE=1` environment variable.
+- Behavior: skip all network requests; use `cache/dlcache` hits directly.
+- Missing toolchains **fail fast**, with messages distinguishing "cache present but verification failed" from "never downloaded".
+- `andx doctor` reports local state only and marks `OFFLINE`.
+
+## 7. Mirrors
+
+Mirror scopes:
+
+- `jdk` / `gradle`: **global config only** (`~/.andx/state/config.toml`). Toolchain acquisition is environment behavior and does not travel with the project.
+- `maven`: **global or project level**; project level goes in `andx.toml` under `[mirror] maven`. It applies to the generated settings.gradle.kts repository list and must stay reproducible with the project.
+
+```toml
+# global config.toml
+[mirror]
+jdk = "https://mirror.example.com/adoptium"
+gradle = "https://mirror.example.com/gradle-dist"
+maven = "https://mirror.example.com/maven/google"
+```
+
+- Mapping rule: Downloader does **host replacement** for `jdk`/`gradle` (host/prefix replaced with the mirror address, path preserved), keeping checksum semantics intact.
+- The Maven mirror is special: it applies to the **generated project's** `pluginManagement`/`dependencyResolutionManagement` repository list. When selecting a mirror, andx checks that it covers both Google Maven and Maven Central (warns otherwise).
+- Automatic fallback to official sources when the mirror is unreachable (unless `strict_mirror = true`).
+
+## 8. Verification & Metadata Sources
+
+| Artifact | URL | checksum source |
+|---|---|---|
+| JDK | `api.adoptium.net/v3/binary/...` | `sha256` from the `v3/assets/...` JSON |
+| Gradle | `services.gradle.org/distributions/gradle-X-bin.zip` | sidecar `-bin.zip.sha256` |
+| cmdline-tools | `dl.google.com/android/repository/commandlinetools-linux_latest.zip` | checksum for the matching build in `repository2-3.xml` |
+| SDK components | handled internally by sdkmanager (`--sdk_root` install) | sdkmanager's own verification; andx trusts official behavior |
+| Metadata files | repository XML/JSON | cached with a daily TTL, validated over HTTP |
+
+## 9. TLS & Certificates
+
+- rustls + webpki-roots: system roots + bundled Mozilla roots (independent of distribution cert management, consistent across distros).
+- Global config `[proxy] ca_cert` points to a custom CA (enterprise proxy scenarios).
+- Plain-HTTP toolchain downloads are forbidden (`http://` always rejected unless explicitly configured `insecure = true` for testing).
+
+## 10. Testing Strategy
+
+- Downloader unit tests use local server doubles (`tiny_http`/`mockito`):
+  - proxy env parsing (incl. NO_PROXY matching)
+  - connection retry, checksum failure, timeout
+  - offline cache hits, mirror fallback
+  - checksum correct/incorrect/missing
+- Integration tests (end of Phase 1) run one end-to-end pass against real reachable sources only.
