@@ -1,0 +1,268 @@
+//! SDK package naming.
+//!
+//! The two CLI front-ends disagree on separators: `sdkmanager` uses
+//! `platforms;android-36` while `android sdk` only accepts
+//! `platforms/android-36` (verified in the Phase 1 experiment). Users never see
+//! either form — they ask for an API level.
+
+use std::path::Path;
+
+use crate::config::model::{AndxManifest, ApiLevel};
+
+/// Package families andx knows how to install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageKind {
+    Platform,
+    BuildTools,
+    PlatformTools,
+    Emulator,
+    SystemImage,
+}
+
+impl PackageKind {
+    /// Directory name under the SDK root (also the modern CLI prefix).
+    fn dir(self) -> &'static str {
+        match self {
+            PackageKind::Platform => "platforms",
+            PackageKind::BuildTools => "build-tools",
+            PackageKind::PlatformTools => "platform-tools",
+            PackageKind::Emulator => "emulator",
+            PackageKind::SystemImage => "system-images",
+        }
+    }
+
+    fn has_version_suffix(self) -> bool {
+        matches!(
+            self,
+            PackageKind::Platform | PackageKind::BuildTools | PackageKind::SystemImage
+        )
+    }
+}
+
+/// One SDK package, e.g. `platforms;android-37.2`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Package {
+    kind: PackageKind,
+    name: String,
+}
+
+impl Package {
+    fn new(kind: PackageKind, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+        }
+    }
+
+    /// `platforms;android-37.2` — the legacy `sdkmanager` spelling.
+    pub fn platform(api: ApiLevel) -> Self {
+        Package::new(
+            PackageKind::Platform,
+            api.platform_package().replace("platforms;", ""),
+        )
+    }
+
+    /// `build-tools;37.0.0`
+    pub fn build_tools(version: impl Into<String>) -> Self {
+        Package::new(PackageKind::BuildTools, version)
+    }
+
+    /// `platform-tools` (adb, fastboot)
+    pub fn platform_tools() -> Self {
+        Package::new(PackageKind::PlatformTools, "")
+    }
+
+    /// `emulator`
+    pub fn emulator() -> Self {
+        Package::new(PackageKind::Emulator, "")
+    }
+
+    /// `system-images;android-36;google_apis;x86_64`
+    pub fn system_image(api: &str, tag: &str, abi: &str) -> Self {
+        Package::new(PackageKind::SystemImage, format!("{api};{tag};{abi}"))
+    }
+
+    pub fn kind(&self) -> PackageKind {
+        self.kind
+    }
+
+    /// Name as the legacy CLI expects it.
+    pub fn legacy_name(&self) -> String {
+        if self.kind.has_version_suffix() {
+            format!("{};{}", self.kind.dir(), self.name)
+        } else {
+            self.kind.dir().to_string()
+        }
+    }
+
+    /// Name as `android sdk` expects it (slash-separated, no `;`).
+    pub fn modern_name(&self) -> String {
+        if self.kind.has_version_suffix() {
+            format!("{}/{}", self.kind.dir(), self.name.replace(';', "/"))
+        } else {
+            self.kind.dir().to_string()
+        }
+    }
+
+    /// Human-facing name used in progress and error messages.
+    pub fn display_name(&self) -> String {
+        match self.kind {
+            PackageKind::Platform => {
+                format!("Android platform {}", self.name.replace("android-", ""))
+            }
+            PackageKind::BuildTools => format!("build-tools {}", self.name),
+            PackageKind::PlatformTools => "platform-tools".to_string(),
+            PackageKind::Emulator => "emulator".to_string(),
+            PackageKind::SystemImage => format!("system image {}", self.name.replace(';', "/")),
+        }
+    }
+
+    /// Short value used in "run andx sdk install <x>" hints.
+    pub fn version_hint(&self) -> String {
+        match self.kind {
+            PackageKind::Platform => self.name.replace("android-", ""),
+            PackageKind::BuildTools => self.name.clone(),
+            _ => self.kind.dir().to_string(),
+        }
+    }
+
+    /// True when the package is present under `sdk_root`.
+    ///
+    /// Filesystem-based on purpose: `andx doctor` must work offline and without
+    /// starting a JVM.
+    pub fn is_installed(&self, sdk_root: &Path) -> bool {
+        match self.kind {
+            PackageKind::Platform => sdk_root.join(self.kind.dir()).join(&self.name).is_dir(),
+            PackageKind::BuildTools => sdk_root.join(self.kind.dir()).join(&self.name).is_dir(),
+            PackageKind::PlatformTools => sdk_root
+                .join(self.kind.dir())
+                .join(crate::process::exe_name("adb"))
+                .is_file(),
+            PackageKind::Emulator => sdk_root
+                .join(self.kind.dir())
+                .join(crate::process::exe_name("emulator"))
+                .is_file(),
+            PackageKind::SystemImage => {
+                let mut path = sdk_root.join(self.kind.dir());
+                for part in self.name.split(';') {
+                    path = path.join(part);
+                }
+                path.is_dir()
+            }
+        }
+    }
+}
+
+/// Packages required to build the project described by `manifest`.
+///
+/// `emulator` and system images are *not* included: they are heavy and only
+/// needed by `andx run` when no device is attached.
+pub fn build_packages(manifest: &AndxManifest) -> Vec<Package> {
+    let android = &manifest.android;
+    vec![
+        Package::platform(android.compile_sdk()),
+        Package::build_tools(android.build_tools()),
+        Package::platform_tools(),
+    ]
+}
+
+/// Test helper for constructing an API level.
+#[cfg(test)]
+pub fn test_api(major: u32, minor: u32) -> ApiLevel {
+    ApiLevel::new(major, Some(minor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_names_use_the_right_separator() {
+        let package = Package::platform(test_api(37, 2));
+        assert_eq!(package.legacy_name(), "platforms;android-37.2");
+        assert_eq!(package.modern_name(), "platforms/android-37.2");
+    }
+
+    #[test]
+    fn platform_without_minor_has_no_dot() {
+        let package = Package::platform(ApiLevel::new(36, None));
+        assert_eq!(package.legacy_name(), "platforms;android-36");
+        assert_eq!(package.modern_name(), "platforms/android-36");
+    }
+
+    #[test]
+    fn build_tools_names_are_versioned() {
+        let package = Package::build_tools("37.0.0");
+        assert_eq!(package.legacy_name(), "build-tools;37.0.0");
+        assert_eq!(package.modern_name(), "build-tools/37.0.0");
+    }
+
+    #[test]
+    fn unversioned_packages_have_a_bare_name() {
+        assert_eq!(Package::platform_tools().legacy_name(), "platform-tools");
+        assert_eq!(Package::platform_tools().modern_name(), "platform-tools");
+        assert_eq!(Package::emulator().legacy_name(), "emulator");
+    }
+
+    #[test]
+    fn system_image_nests_three_components() {
+        let package = Package::system_image("android-36", "google_apis", "x86_64");
+        assert_eq!(
+            package.legacy_name(),
+            "system-images;android-36;google_apis;x86_64"
+        );
+        assert_eq!(
+            package.modern_name(),
+            "system-images/android-36/google_apis/x86_64"
+        );
+    }
+
+    #[test]
+    fn installation_checks_the_filesystem() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+
+        let platform = Package::platform(test_api(37, 2));
+        assert!(!platform.is_installed(root));
+        std::fs::create_dir_all(root.join("platforms/android-37.2")).expect("mkdir");
+        assert!(platform.is_installed(root));
+
+        let tools = Package::platform_tools();
+        assert!(!tools.is_installed(root));
+        std::fs::create_dir_all(root.join("platform-tools")).expect("mkdir");
+        std::fs::write(root.join("platform-tools/adb"), b"adb").expect("write");
+        assert!(tools.is_installed(root));
+
+        let image = Package::system_image("android-36", "google_apis", "x86_64");
+        assert!(!image.is_installed(root));
+        std::fs::create_dir_all(root.join("system-images/android-36/google_apis/x86_64"))
+            .expect("mkdir");
+        assert!(image.is_installed(root));
+    }
+
+    #[test]
+    fn build_packages_cover_platform_build_tools_and_adb() {
+        let manifest: AndxManifest =
+            toml::from_str("[project]\nname = \"hello\"\n").expect("parse");
+        let packages = build_packages(&manifest);
+        let names: Vec<String> = packages.iter().map(|p| p.legacy_name()).collect();
+
+        assert!(names.contains(&"platforms;android-37.2".to_string()));
+        assert!(names.contains(&"build-tools;36.0.0".to_string()));
+        assert!(names.contains(&"platform-tools".to_string()));
+        assert!(!names.iter().any(|n| n.starts_with("emulator")));
+    }
+
+    #[test]
+    fn display_names_are_human_readable() {
+        assert_eq!(
+            Package::platform(test_api(37, 2)).display_name(),
+            "Android platform 37.2"
+        );
+        assert_eq!(
+            Package::build_tools("37.0.0").display_name(),
+            "build-tools 37.0.0"
+        );
+        assert_eq!(Package::platform(test_api(37, 2)).version_hint(), "37.2");
+    }
+}

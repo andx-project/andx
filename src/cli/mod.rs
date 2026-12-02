@@ -1,0 +1,216 @@
+//! Command-line interface: clap tree and dispatch.
+//!
+//! The command surface follows `docs/cli-design.md` §2. Global options are
+//! declared once on [`Cli`] and are accepted after the subcommand as well.
+
+pub mod build;
+pub mod doctor;
+pub mod emulator;
+pub mod info;
+pub mod init;
+pub mod jdk;
+pub mod run;
+pub mod sdk;
+
+use clap::{Parser, Subcommand};
+
+use crate::error::Result;
+use crate::ui::{ColorChoice, Ui};
+
+/// andx — Android development, the simple way.
+#[derive(Debug, Parser)]
+#[command(
+    name = "andx",
+    version,
+    about = "Android development toolchain manager",
+    long_about = "andx orchestrates the official Android toolchain (JDK, Android SDK, Gradle) \
+so you can create, build and run Android apps without installing Android Studio.",
+    propagate_version = true
+)]
+pub struct Cli {
+    /// Disallow all network access.
+    #[arg(long, global = true)]
+    pub offline: bool,
+
+    /// Do not install missing components; fail instead.
+    #[arg(long, global = true)]
+    pub no_install: bool,
+
+    /// Verbose output (stream subprocess output).
+    #[arg(long, short = 'v', global = true)]
+    pub verbose: bool,
+
+    /// Automatically accept all prompts.
+    #[arg(long, short = 'y', global = true)]
+    pub yes: bool,
+
+    /// Colorize output.
+    #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
+    pub color: ColorChoice,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Create a new Android project.
+    Init {
+        /// Project name (defaults to the current directory name).
+        name: Option<String>,
+
+        /// Regenerate managed Gradle regions from andx.toml.
+        #[arg(long)]
+        sync: bool,
+    },
+
+    /// Build the project.
+    Build {
+        /// Build a signed release APK (requires [signing] in andx.toml).
+        #[arg(long)]
+        release: bool,
+    },
+
+    /// Build, install and launch on a device or emulator.
+    Run {
+        /// Target a specific device serial.
+        #[arg(long, value_name = "SERIAL")]
+        device: Option<String>,
+    },
+
+    /// Check the environment and project health.
+    Doctor,
+
+    /// Show version, paths and configuration sources.
+    Info,
+
+    /// Manage Android SDK components.
+    Sdk {
+        #[command(subcommand)]
+        command: SdkCommand,
+    },
+
+    /// Manage JDK installations.
+    Jdk {
+        #[command(subcommand)]
+        command: JdkCommand,
+    },
+
+    /// Manage Android emulators (AVDs).
+    Emulator {
+        #[command(subcommand)]
+        command: EmulatorCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SdkCommand {
+    /// List installed and available SDK components.
+    List,
+    /// Install a platform and its matching build-tools.
+    Install {
+        /// API level, e.g. 36.
+        api: String,
+    },
+    /// Update installed components.
+    Update,
+    /// Check SDK integrity (licenses, key components).
+    Doctor,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum JdkCommand {
+    /// List available and installed JDKs.
+    List,
+    /// Install a specific JDK feature version.
+    Install {
+        /// Feature version, e.g. 21.
+        #[arg(value_name = "VERSION")]
+        feature: String,
+    },
+    /// Uninstall an andx-managed JDK.
+    Uninstall {
+        /// Feature version, e.g. 21.
+        #[arg(value_name = "VERSION")]
+        feature: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EmulatorCommand {
+    /// List available AVDs.
+    List,
+    /// Create an AVD (installs the system image if needed).
+    Create {
+        /// AVD name.
+        name: String,
+    },
+    /// Start an AVD and wait until it has booted.
+    Start {
+        /// AVD name.
+        name: String,
+    },
+}
+
+/// Global options resolved from the command line.
+#[derive(Debug, Clone)]
+pub struct GlobalOptions {
+    pub offline: bool,
+    pub no_install: bool,
+    pub verbose: bool,
+    pub yes: bool,
+}
+
+impl GlobalOptions {
+    /// Resolves the toolchain options for this invocation, reading the global
+    /// config (`docs/architecture.md` §6 precedence).
+    pub fn toolchain_options(
+        &self,
+        home: &crate::cache::AndxHome,
+    ) -> crate::error::Result<crate::toolchain::Options> {
+        let config = crate::config::global::GlobalConfig::load(home)?;
+        Ok(crate::toolchain::Options {
+            offline: config.resolve_offline(self.offline),
+            no_install: self.no_install,
+            verbose: self.verbose,
+            proxy: config.resolve_proxy(),
+            insecure: config.insecure,
+            jdk_mirror: config.mirror.jdk.clone(),
+            gradle_mirror: config.mirror.gradle.clone(),
+            strict_mirror: config.mirror.strict_mirror,
+        })
+    }
+}
+
+impl Cli {
+    /// Builds the terminal reporter for this invocation.
+    pub fn ui(&self) -> Ui {
+        Ui::from_options(self.color, self.verbose)
+    }
+
+    pub fn global(&self) -> GlobalOptions {
+        GlobalOptions {
+            offline: self.offline,
+            no_install: self.no_install,
+            verbose: self.verbose,
+            yes: self.yes,
+        }
+    }
+}
+
+/// Executes the parsed command.
+pub fn execute(cli: Cli) -> Result<()> {
+    let ui = cli.ui();
+    let opts = cli.global();
+
+    match cli.command {
+        Command::Init { name, sync } => init::execute(&ui, &opts, name, sync),
+        Command::Build { release } => build::execute(&ui, &opts, release),
+        Command::Run { device } => run::execute(&ui, &opts, device),
+        Command::Doctor => doctor::execute(&ui, &opts),
+        Command::Info => info::execute(&ui, &opts),
+        Command::Sdk { command } => sdk::execute(&ui, &opts, command),
+        Command::Jdk { command } => jdk::execute(&ui, &opts, command),
+        Command::Emulator { command } => emulator::execute(&ui, &opts, command),
+    }
+}

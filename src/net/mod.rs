@@ -1,0 +1,725 @@
+//! The single network entry point: proxy, retry, resume, checksum, cache.
+//!
+//! Every component that fetches bytes (JDK, Gradle, Android SDK metadata and
+//! archives) goes through [`Downloader`], so proxy handling, retry policy,
+//! verification and the on-disk cache exist in exactly one place. See
+//! `docs/networking.md`.
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use reqwest::blocking::{Client, Response};
+use reqwest::header::RANGE;
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+
+use crate::cache::{AndxHome, url_key};
+use crate::error::{Error, Result};
+
+/// Default number of retries after the first attempt.
+pub const DEFAULT_RETRIES: u32 = 3;
+
+/// Connect timeout; large files are bounded by retries instead.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Expected digest of a downloaded artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checksum {
+    Sha256(String),
+    Sha1(String),
+}
+
+impl Checksum {
+    /// Guesses the algorithm from the digest length (64 = sha256, 40 = sha1).
+    pub fn parse(value: &str) -> Result<Self> {
+        let normalized = value.trim().to_ascii_lowercase();
+        match normalized.len() {
+            64 if normalized.chars().all(|c| c.is_ascii_hexdigit()) => {
+                Ok(Checksum::Sha256(normalized))
+            }
+            40 if normalized.chars().all(|c| c.is_ascii_hexdigit()) => {
+                Ok(Checksum::Sha1(normalized))
+            }
+            _ => Err(Error::config(format!("`{value}` is not a valid checksum"))
+                .why("checksums are 40 hex chars (sha1) or 64 hex chars (sha256)")),
+        }
+    }
+
+    fn algorithm(&self) -> &'static str {
+        match self {
+            Checksum::Sha256(_) => "sha256",
+            Checksum::Sha1(_) => "sha1",
+        }
+    }
+
+    fn expected(&self) -> &str {
+        match self {
+            Checksum::Sha256(v) | Checksum::Sha1(v) => v,
+        }
+    }
+
+    /// Computes the digest of a file and compares it.
+    fn matches_file(&self, path: &Path) -> Result<bool> {
+        let actual = digest_file(path, self)?;
+        Ok(actual == self.expected())
+    }
+}
+
+fn digest_file(path: &Path, checksum: &Checksum) -> Result<String> {
+    let mut file = File::open(path).map_err(|err| Error::io(path, err))?;
+    let mut buffer = vec![0_u8; 64 * 1024];
+
+    let hex = match checksum {
+        Checksum::Sha256(_) => {
+            let mut hasher = Sha256::new();
+            loop {
+                let read = file.read(&mut buffer).map_err(|err| Error::io(path, err))?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+            }
+            hex_encode(&hasher.finalize())
+        }
+        Checksum::Sha1(_) => {
+            let mut hasher = Sha1::new();
+            loop {
+                let read = file.read(&mut buffer).map_err(|err| Error::io(path, err))?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+            }
+            hex_encode(&hasher.finalize())
+        }
+    };
+    Ok(hex)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Receives transfer progress. Implemented by the UI layer.
+pub trait Progress: Send + Sync {
+    fn start(&self, label: &str, total: Option<u64>);
+    fn advance(&self, downloaded: u64, total: Option<u64>);
+    fn finish(&self);
+}
+
+/// A progress sink that ignores everything (tests, `--quiet`).
+pub struct NoProgress;
+
+impl Progress for NoProgress {
+    fn start(&self, _label: &str, _total: Option<u64>) {}
+    fn advance(&self, _downloaded: u64, _total: Option<u64>) {}
+    fn finish(&self) {}
+}
+
+/// Proxy settings resolved from the environment and global configuration.
+#[derive(Debug, Clone, Default)]
+pub struct ProxyConfig {
+    pub http: Option<String>,
+    pub https: Option<String>,
+    pub all: Option<String>,
+    pub no_proxy: Option<String>,
+    pub ca_cert: Option<PathBuf>,
+}
+
+impl ProxyConfig {
+    /// Reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (either case).
+    ///
+    /// Lowercase wins, following Linux convention; supporting both is harmless
+    /// on macOS and Windows where only uppercase is common.
+    pub fn from_env() -> Self {
+        Self {
+            http: read_env(&["http_proxy", "HTTP_PROXY"]),
+            https: read_env(&["https_proxy", "HTTPS_PROXY"]),
+            all: read_env(&["all_proxy", "ALL_PROXY"]),
+            no_proxy: read_env(&["no_proxy", "NO_PROXY"]),
+            ca_cert: None,
+        }
+    }
+
+    /// True when no proxy is configured.
+    pub fn is_empty(&self) -> bool {
+        self.http.is_none() && self.https.is_none() && self.all.is_none()
+    }
+}
+
+fn read_env(names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Ok(value) = std::env::var(name)
+            && !value.trim().is_empty()
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Request for one artifact.
+#[derive(Debug, Clone)]
+pub struct DownloadRequest {
+    /// Source URL (must be https unless insecure mode is enabled).
+    pub url: String,
+    /// Human-readable label used for progress output.
+    pub label: String,
+    /// Expected checksum; absent checksums are rejected unless insecure.
+    pub checksum: Option<Checksum>,
+}
+
+impl DownloadRequest {
+    pub fn new(url: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            label: label.into(),
+            checksum: None,
+        }
+    }
+
+    pub fn with_checksum(mut self, checksum: Checksum) -> Self {
+        self.checksum = Some(checksum);
+        self
+    }
+
+    pub fn with_checksum_opt(mut self, checksum: Option<Checksum>) -> Self {
+        self.checksum = checksum;
+        self
+    }
+}
+
+/// Shared downloader: one HTTP client, one cache, one retry policy.
+pub struct Downloader {
+    client: Client,
+    home: AndxHome,
+    offline: bool,
+    allow_insecure: bool,
+    retries: u32,
+}
+
+impl std::fmt::Debug for Downloader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Downloader")
+            .field("home", &self.home.root())
+            .field("offline", &self.offline)
+            .field("allow_insecure", &self.allow_insecure)
+            .field("retries", &self.retries)
+            .finish()
+    }
+}
+
+impl Downloader {
+    /// Builds a downloader for the given root.
+    pub fn new(home: AndxHome, offline: bool) -> Result<Self> {
+        Self::with_options(
+            home,
+            offline,
+            false,
+            DEFAULT_RETRIES,
+            ProxyConfig::from_env(),
+        )
+    }
+
+    /// Full constructor, used by tests and by configuration code.
+    pub fn with_options(
+        home: AndxHome,
+        offline: bool,
+        allow_insecure: bool,
+        retries: u32,
+        proxy: ProxyConfig,
+    ) -> Result<Self> {
+        let mut builder = Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            // Large artifacts (SDK zips, emulator images) need no overall cap.
+            .timeout(None)
+            .user_agent(concat!("andx/", env!("CARGO_PKG_VERSION")));
+
+        if !proxy.is_empty() {
+            builder = builder.proxy(build_proxy(&proxy)?);
+        }
+
+        if let Some(ca) = &proxy.ca_cert {
+            let pem = std::fs::read(ca).map_err(|err| Error::io(ca, err))?;
+            let cert = reqwest::Certificate::from_pem(&pem).map_err(|err| {
+                Error::config(format!("cannot read CA certificate {}", ca.display()))
+                    .why(err.to_string())
+                    .hint("point [proxy] ca_cert at a PEM file")
+                    .caused_by(err)
+            })?;
+            builder = builder.add_root_certificate(cert);
+        }
+
+        let client = builder.build().map_err(|err| {
+            Error::network("failed to initialize the HTTP client")
+                .why(err.to_string())
+                .caused_by(err)
+        })?;
+
+        Ok(Self {
+            client,
+            home,
+            offline,
+            allow_insecure,
+            retries,
+        })
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.offline
+    }
+
+    pub fn home(&self) -> &AndxHome {
+        &self.home
+    }
+
+    /// Returns the cached archive for `url`, downloading it when necessary.
+    ///
+    /// Follows the atomic protocol from `docs/cache.md` §5 steps 1–4:
+    /// cache hit → `.part` download (with Range resume) → verify → promote.
+    pub fn fetch(&self, request: &DownloadRequest) -> Result<PathBuf> {
+        self.fetch_with_progress(request, &NoProgress)
+    }
+
+    /// Same as [`Downloader::fetch`] with progress reporting.
+    pub fn fetch_with_progress(
+        &self,
+        request: &DownloadRequest,
+        progress: &dyn Progress,
+    ) -> Result<PathBuf> {
+        self.validate_request(request)?;
+        self.home.ensure_layout()?;
+
+        let key = url_key(&request.url);
+        let cached = self.home.dlcache().join(&key);
+
+        if cached.is_file() {
+            match self.verify(&cached, request)? {
+                VerifyOutcome::Ok => return Ok(cached),
+                VerifyOutcome::Mismatch { .. } => {
+                    // A corrupted cache entry must never be handed out.
+                    std::fs::remove_file(&cached).map_err(|err| Error::io(&cached, err))?;
+                }
+            }
+        }
+
+        if self.offline {
+            return Err(Error::network(format!(
+                "{} is not cached and andx is offline",
+                request.label
+            ))
+            .why(format!("no verified copy at {}", cached.display()))
+            .hint("run again without --offline"));
+        }
+
+        let part = self.home.downloads().join(format!("{key}.part"));
+        self.transfer(request, &part, progress)?;
+
+        match self.verify(&part, request)? {
+            VerifyOutcome::Ok => {}
+            VerifyOutcome::Mismatch { expected, actual } => {
+                let _ = std::fs::remove_file(&part);
+                return Err(
+                    Error::network(format!("checksum mismatch for {}", request.label))
+                        .why(format!(
+                            "expected {} {}, got {actual}",
+                            request
+                                .checksum
+                                .as_ref()
+                                .map(|c| c.algorithm())
+                                .unwrap_or("?"),
+                            expected
+                        ))
+                        .hint("retry; if it persists the mirror may be serving a different build"),
+                );
+            }
+        }
+
+        promote(&part, &cached)?;
+        Ok(cached)
+    }
+
+    /// Fetches a small text resource (repository XML, JSON metadata) with a TTL cache.
+    pub fn fetch_text(&self, url: &str, ttl: Duration) -> Result<String> {
+        if self.allow_insecure || url.starts_with("https://") {
+            // ok
+        } else {
+            return Err(insecure_error(url));
+        }
+
+        self.home.ensure_layout()?;
+        let key = url_key(url);
+        let path = self.home.metadata().join(key);
+
+        if let Ok(meta) = std::fs::metadata(&path)
+            && let Ok(modified) = meta.modified()
+            && modified.elapsed().map(|age| age < ttl).unwrap_or(false)
+        {
+            return std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err));
+        }
+
+        if self.offline {
+            return std::fs::read_to_string(&path).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    Error::network(format!(
+                        "metadata for {url} is not cached and andx is offline"
+                    ))
+                    .hint("run again without --offline")
+                    .caused_by(err)
+                } else {
+                    Error::io(&path, err)
+                }
+            });
+        }
+
+        let body = self.get_text_with_retry(url)?;
+        std::fs::write(&path, &body).map_err(|err| Error::io(&path, err))?;
+        Ok(body)
+    }
+
+    fn validate_request(&self, request: &DownloadRequest) -> Result<()> {
+        if !self.allow_insecure && !request.url.starts_with("https://") {
+            return Err(insecure_error(&request.url));
+        }
+        if request.checksum.is_none() && !self.allow_insecure {
+            return Err(Error::network(format!(
+                "refusing to download {} without a checksum",
+                request.label
+            ))
+            .why("an unverified toolchain download could be tampered with")
+            .hint("report this as a bug; andx should always know the expected digest"));
+        }
+        Ok(())
+    }
+
+    fn verify(&self, path: &Path, request: &DownloadRequest) -> Result<VerifyOutcome> {
+        let Some(checksum) = &request.checksum else {
+            return Ok(VerifyOutcome::Ok);
+        };
+        if checksum.matches_file(path)? {
+            Ok(VerifyOutcome::Ok)
+        } else {
+            Ok(VerifyOutcome::Mismatch {
+                expected: checksum.expected().to_string(),
+                actual: digest_file(path, checksum)?,
+            })
+        }
+    }
+
+    /// Downloads `request` into `part`, resuming an existing partial file.
+    fn transfer(
+        &self,
+        request: &DownloadRequest,
+        part: &Path,
+        progress: &dyn Progress,
+    ) -> Result<()> {
+        if let Some(parent) = part.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+        }
+
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self.transfer_once(request, part, progress) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    if attempt > self.retries || !err.retryable {
+                        return Err(err.error);
+                    }
+                    let backoff = Duration::from_secs(1_u64 << (attempt - 1).min(4));
+                    std::thread::sleep(backoff);
+                }
+            }
+        }
+    }
+
+    fn transfer_once(
+        &self,
+        request: &DownloadRequest,
+        part: &Path,
+        progress: &dyn Progress,
+    ) -> std::result::Result<(), Retryable> {
+        let existing = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+
+        let mut http_request = self.client.get(&request.url);
+        if existing > 0 {
+            http_request = http_request.header(RANGE, format!("bytes={existing}-"));
+        }
+
+        let response = http_request.send().map_err(|err| Retryable {
+            error: Error::network(format!("failed to download {}", request.label))
+                .why(err.to_string())
+                .hint("check your network and proxy settings")
+                .caused_by(err),
+            retryable: true,
+        })?;
+
+        let status = response.status();
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing > 0 {
+            // The partial file is already complete (or larger than the remote).
+            return Ok(());
+        }
+        if !status.is_success() {
+            let retryable = status.is_server_error()
+                || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || status == reqwest::StatusCode::REQUEST_TIMEOUT;
+            return Err(Retryable {
+                error: Error::network(format!(
+                    "failed to download {} (HTTP {status})",
+                    request.label
+                ))
+                .why(format!("server responded with {status}"))
+                .caused_by(status_error(status)),
+                retryable,
+            });
+        }
+
+        // 206 keeps the existing bytes; 200 means the server ignored Range.
+        let resuming = status == reqwest::StatusCode::PARTIAL_CONTENT && existing > 0;
+        let offset = if resuming { existing } else { 0 };
+
+        let total = response.content_length().map(|len| len + offset);
+        progress.start(&request.label, total);
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .read(true)
+            .truncate(false)
+            .open(part)
+            .map_err(|err| Retryable {
+                error: Error::io(part, err),
+                retryable: false,
+            })?;
+
+        if resuming {
+            file.seek(SeekFrom::End(0)).map_err(|err| Retryable {
+                error: Error::io(part, err),
+                retryable: false,
+            })?;
+        } else {
+            file.set_len(0).map_err(|err| Retryable {
+                error: Error::io(part, err),
+                retryable: false,
+            })?;
+            file.seek(SeekFrom::Start(0)).map_err(|err| Retryable {
+                error: Error::io(part, err),
+                retryable: false,
+            })?;
+        }
+
+        let written =
+            copy_body(response, &mut file, offset, total, progress).map_err(|err| Retryable {
+                error: Error::network(format!("download of {} was interrupted", request.label))
+                    .why(err.to_string())
+                    .hint("andx resumes automatically; retry to continue")
+                    .caused_by(err),
+                retryable: true,
+            })?;
+
+        file.flush().map_err(|err| Retryable {
+            error: Error::io(part, err),
+            retryable: false,
+        })?;
+
+        if let Some(total) = total
+            && written != total
+        {
+            return Err(Retryable {
+                error: Error::network(format!(
+                    "incomplete download of {} ({written} of {total} bytes)",
+                    request.label
+                ))
+                .hint("retry to resume"),
+                retryable: true,
+            });
+        }
+
+        progress.finish();
+        Ok(())
+    }
+
+    fn get_text_with_retry(&self, url: &str) -> Result<String> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self
+                .client
+                .get(url)
+                .send()
+                .and_then(|r| r.error_for_status())
+            {
+                Ok(response) => {
+                    return response.text().map_err(|err| {
+                        Error::network(format!("failed to read metadata from {url}"))
+                            .why(err.to_string())
+                            .caused_by(err)
+                    });
+                }
+                Err(err) => {
+                    if attempt > self.retries {
+                        return Err(Error::network(format!("failed to fetch {url}"))
+                            .why(err.to_string())
+                            .hint("check your network and proxy settings")
+                            .caused_by(err));
+                    }
+                    std::thread::sleep(Duration::from_secs(1_u64 << (attempt - 1).min(4)));
+                }
+            }
+        }
+    }
+}
+
+enum VerifyOutcome {
+    Ok,
+    Mismatch { expected: String, actual: String },
+}
+
+struct Retryable {
+    error: Error,
+    retryable: bool,
+}
+
+fn insecure_error(url: &str) -> Error {
+    Error::network(format!("refusing to download over plain HTTP: {url}"))
+        .why("toolchain downloads must use https to prevent tampering")
+        .hint("use an https URL or a trusted mirror")
+}
+
+fn status_error(status: reqwest::StatusCode) -> std::io::Error {
+    std::io::Error::other(format!("HTTP {status}"))
+}
+
+fn build_proxy(config: &ProxyConfig) -> Result<reqwest::Proxy> {
+    let selected = config
+        .https
+        .clone()
+        .or_else(|| config.http.clone())
+        .or_else(|| config.all.clone())
+        .expect("caller checked is_empty");
+
+    let mut proxy = reqwest::Proxy::all(&selected).map_err(|err| {
+        Error::config(format!("invalid proxy URL `{selected}`"))
+            .why(err.to_string())
+            .hint("expected a URL like http://host:port or socks5://host:port")
+            .caused_by(err)
+    })?;
+
+    if let Some(no_proxy) = &config.no_proxy {
+        proxy = proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy));
+    }
+
+    Ok(proxy)
+}
+
+/// Copies the response body into `file`, reporting progress.
+fn copy_body(
+    mut response: Response,
+    file: &mut File,
+    offset: u64,
+    total: Option<u64>,
+    progress: &dyn Progress,
+) -> std::io::Result<u64> {
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut written = offset;
+
+    loop {
+        let read = response.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buffer[..read])?;
+        written += read as u64;
+        progress.advance(written, total);
+    }
+
+    Ok(written)
+}
+
+/// Moves a verified `.part` file into the download cache atomically.
+fn promote(part: &Path, cached: &Path) -> Result<()> {
+    if let Some(parent) = cached.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+    }
+
+    // fsync before rename so a power loss cannot leave a truncated cache entry.
+    if let Ok(file) = File::open(part) {
+        let _ = file.sync_all();
+    }
+
+    match std::fs::rename(part, cached) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Cross-device or Windows-in-use fallback: copy then remove.
+            std::fs::copy(part, cached).map_err(|err| Error::io(cached, err))?;
+            std::fs::remove_file(part).map_err(|err| Error::io(part, err))?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Prints percentage lines to stderr for long transfers.
+///
+/// `networking.md` §5 asks for plain percentage output in the MVP rather than a
+/// progress-bar dependency.
+pub struct PercentProgress {
+    label: String,
+    last_decile: std::sync::atomic::AtomicU8,
+    enabled: bool,
+}
+
+impl PercentProgress {
+    pub fn new(label: impl Into<String>, enabled: bool) -> Self {
+        Self {
+            label: label.into(),
+            last_decile: std::sync::atomic::AtomicU8::new(u8::MAX),
+            enabled,
+        }
+    }
+}
+
+impl Progress for PercentProgress {
+    fn start(&self, label: &str, total: Option<u64>) {
+        if !self.enabled {
+            return;
+        }
+        match total {
+            Some(bytes) => eprintln!("  {label}: 0% ({} MB)", bytes / 1_048_576),
+            None => eprintln!("  {label}: starting"),
+        }
+    }
+
+    fn advance(&self, downloaded: u64, total: Option<u64>) {
+        if !self.enabled {
+            return;
+        }
+        let Some(total) = total else { return };
+        if total == 0 {
+            return;
+        }
+        let percent = (downloaded.saturating_mul(100) / total).min(100) as u8;
+        let decile = percent / 10;
+        let previous = self
+            .last_decile
+            .swap(decile, std::sync::atomic::Ordering::Relaxed);
+        if previous != decile {
+            eprintln!("  {}: {percent}%", self.label);
+        }
+    }
+
+    fn finish(&self) {
+        if self.enabled {
+            eprintln!("  {}: done", self.label);
+        }
+    }
+}

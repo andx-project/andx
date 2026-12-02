@@ -1,0 +1,287 @@
+//! End-to-end CLI tests.
+//!
+//! Every test runs the real binary in a hermetic environment: `ANDX_HOME` points
+//! at a temp directory and `ANDROID_HOME`/`JAVA_HOME` are cleared, so results do
+//! not depend on what the developer machine happens to have installed.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A hermetic sandbox: temp root, its own `ANDX_HOME`, no inherited toolchain env.
+struct Sandbox {
+    dir: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().expect("tempdir"),
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("andx-home")
+    }
+
+    fn work(&self) -> PathBuf {
+        let path = self.dir.path().join("work");
+        std::fs::create_dir_all(&path).expect("workdir");
+        path
+    }
+
+    fn run(&self, cwd: &Path, args: &[&str]) -> Output {
+        self.run_with_env(cwd, args, &[])
+    }
+
+    fn run_with_env(&self, cwd: &Path, args: &[&str], extra: &[(&str, &str)]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_andx"));
+        command
+            .args(args)
+            .current_dir(cwd)
+            .env("ANDX_HOME", self.home())
+            // Isolate the home directory too: SDK/JDK auto-discovery looks at
+            // ~/Android/Sdk and ~/.gradle, which would make tests machine-dependent.
+            .env("HOME", self.dir.path())
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
+            .env("XDG_CACHE_HOME", self.dir.path().join("cache"))
+            .env_remove("ANDROID_HOME")
+            .env_remove("ANDROID_SDK_ROOT")
+            .env_remove("JAVA_HOME")
+            .env("LANG", "en_US.UTF-8")
+            .env("NO_COLOR", "1");
+
+        for (key, value) in extra {
+            command.env(key, value);
+        }
+
+        command.output().expect("run andx")
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).to_string()
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().unwrap_or(-1)
+}
+
+#[test]
+fn help_lists_the_documented_commands() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(sandbox.root(), &["--help"]);
+
+    assert_eq!(code(&output), 0);
+    let text = stdout(&output);
+    for command in [
+        "init", "build", "run", "doctor", "info", "sdk", "jdk", "emulator",
+    ] {
+        assert!(
+            text.contains(command),
+            "missing `{command}` in help:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn version_is_printed() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(sandbox.root(), &["--version"]);
+
+    assert_eq!(code(&output), 0);
+    assert!(stdout(&output).contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn build_outside_a_project_exits_with_code_1() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["build"]);
+
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains("andx.toml"),
+        "stderr should mention andx.toml:\n{text}"
+    );
+    assert!(
+        text.contains("andx init"),
+        "stderr should suggest init:\n{text}"
+    );
+}
+
+#[test]
+fn init_creates_a_complete_project_without_network() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+
+    let output = sandbox.run(&work, &["init", "hello", "--no-install"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    let project = work.join("hello");
+    for relative in [
+        "andx.toml",
+        "settings.gradle.kts",
+        "build.gradle.kts",
+        "gradle.properties",
+        "gradle/libs.versions.toml",
+        "app/build.gradle.kts",
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/kotlin/com/example/hello/MainActivity.kt",
+    ] {
+        assert!(
+            project.join(relative).is_file(),
+            "missing {relative} in the generated project"
+        );
+    }
+
+    let manifest = std::fs::read_to_string(project.join("andx.toml")).expect("manifest");
+    assert!(manifest.contains("name = \"hello\""));
+}
+
+#[test]
+fn generated_manifest_is_accepted_by_info() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    sandbox.run(&work, &["init", "hello", "--no-install"]);
+
+    let output = sandbox.run(&work.join("hello"), &["info"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    let text = stdout(&output);
+    assert!(text.contains("com.example.hello"), "got:\n{text}");
+    assert!(text.contains("37.2"), "compileSdk should be 37.2:\n{text}");
+}
+
+#[test]
+fn init_rejects_illegal_names_with_a_suggestion() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["init", "2fa", "--no-install"]);
+
+    assert_eq!(code(&output), 1);
+    let text = stderr(&output);
+    assert!(text.contains("cannot be used"), "got:\n{text}");
+    assert!(
+        text.contains("app_2fa"),
+        "should suggest a valid name:\n{text}"
+    );
+}
+
+#[test]
+fn init_twice_reports_a_project_error_instead_of_overwriting() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+
+    let first = sandbox.run(&work, &["init", "hello", "--no-install"]);
+    assert_eq!(code(&first), 0);
+
+    let second = sandbox.run(&work, &["init", "hello", "--no-install"]);
+    assert_eq!(code(&second), 1);
+    assert!(stderr(&second).contains("already exists"));
+}
+
+#[test]
+fn sync_reports_an_up_to_date_project() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    sandbox.run(&work, &["init", "hello", "--no-install"]);
+
+    let output = sandbox.run(&work.join("hello"), &["init", "--sync"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("up to date"));
+}
+
+#[test]
+fn doctor_without_a_toolchain_fails_with_actionable_output() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["doctor", "--no-install"]);
+
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+
+    let combined = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        combined.contains("Android SDK") || combined.contains("JDK"),
+        "doctor should explain what is missing:\n{combined}"
+    );
+}
+
+#[test]
+fn sdk_list_without_an_sdk_reports_an_actionable_error() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["sdk", "list"]);
+
+    assert_eq!(code(&output), 1);
+    let text = stderr(&output);
+    assert!(text.contains("no Android SDK found"), "got:\n{text}");
+    assert!(
+        text.contains("Next step"),
+        "errors must be actionable:\n{text}"
+    );
+}
+
+#[test]
+fn jdk_list_reports_whether_any_jdk_is_present() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(sandbox.root(), &["jdk", "list"]);
+
+    // Either a list or a friendly hint; both are a successful command.
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.contains("JDK") || text.contains("no JDK"),
+        "got:\n{text}"
+    );
+}
+
+#[test]
+fn offline_build_fails_fast_without_touching_the_network() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    sandbox.run(&work, &["init", "hello", "--no-install"]);
+
+    let output = sandbox.run(&work.join("hello"), &["build", "--offline"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+
+    let text = stderr(&output);
+    assert!(
+        text.contains("offline") || text.contains("not cached") || text.contains("JDK"),
+        "offline failures must mention the missing piece:\n{text}"
+    );
+}
+
+#[test]
+fn jdk_uninstall_requires_confirmation() {
+    let sandbox = Sandbox::new();
+    // Create a fake managed JDK so the command gets past the existence check.
+    let managed = sandbox.home().join("toolchains/jdk/21/bin");
+    std::fs::create_dir_all(&managed).expect("fake jdk");
+
+    let output = sandbox.run(sandbox.root(), &["jdk", "uninstall", "21"]);
+    assert_eq!(code(&output), 1);
+    let text = stderr(&output);
+    assert!(text.contains("without confirmation"), "got:\n{text}");
+    assert!(text.contains("--yes"), "must show how to proceed:\n{text}");
+
+    let confirmed = sandbox.run(sandbox.root(), &["jdk", "uninstall", "21", "--yes"]);
+    assert_eq!(code(&confirmed), 0, "stderr: {}", stderr(&confirmed));
+    assert!(!sandbox.home().join("toolchains/jdk/21").exists());
+}
+
+#[test]
+fn malformed_manifest_is_reported_as_a_config_error() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    std::fs::write(work.join("andx.toml"), "[project\nname =").expect("write");
+
+    let output = sandbox.run(&work, &["build"]);
+    assert_eq!(code(&output), 1);
+    let text = stderr(&output);
+    assert!(text.contains("not a valid andx manifest"), "got:\n{text}");
+}

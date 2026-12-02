@@ -1,0 +1,164 @@
+//! `andx init` — create a new Android project (or sync managed regions).
+
+use std::path::{Path, PathBuf};
+
+use crate::cache::AndxHome;
+use crate::cli::GlobalOptions;
+use crate::config::{self, AndxManifest, naming};
+use crate::error::{Error, Result};
+use crate::gradle;
+use crate::project;
+use crate::toolchain;
+use crate::ui::Ui;
+
+/// Executes `andx init [name] [--sync]`.
+pub fn execute(ui: &Ui, opts: &GlobalOptions, name: Option<String>, sync: bool) -> Result<()> {
+    let cwd = std::env::current_dir()
+        .map_err(|err| Error::project("cannot read the current directory").caused_by(err))?;
+
+    if sync {
+        return run_sync(ui, opts, &cwd);
+    }
+
+    let raw_name = match name {
+        Some(name) => name,
+        None => derive_name_from(&cwd)?,
+    };
+
+    let normalized = naming::normalize_project_name(&raw_name)?;
+    let target = cwd.join(&normalized);
+
+    if target.exists() && !target.is_dir() {
+        return Err(Error::project(format!(
+            "{} already exists and is not a directory",
+            target.display()
+        ))
+        .hint(format!("andx init {normalized}-app")));
+    }
+
+    let manifest = project::default_manifest(&normalized);
+    config::validate::validate(&manifest)?;
+
+    std::fs::create_dir_all(&target).map_err(|err| Error::io(&target, err))?;
+
+    let written = project::generate(&target, &manifest)?;
+    config::save(target.join(config::MANIFEST_FILE), &manifest)?;
+
+    ui.success(format!(
+        "created {} ({} files)",
+        target.display(),
+        written.len() + 1
+    ));
+    ui.info(format!("app id: {}", manifest.app_id()));
+    ui.info(format!(
+        "compileSdk {} / minSdk {}",
+        manifest.android.compile_sdk(),
+        manifest.android.min_sdk()
+    ));
+
+    generate_wrapper(ui, opts, &target, &manifest)?;
+
+    ui.success("next step: cd into the project and run `andx build`");
+    Ok(())
+}
+
+fn run_sync(ui: &Ui, _opts: &GlobalOptions, cwd: &Path) -> Result<()> {
+    let manifest_path = cwd.join(config::MANIFEST_FILE);
+    let manifest = config::load(&manifest_path)?;
+
+    let changed = project::sync(cwd, &manifest)?;
+    if changed.is_empty() {
+        ui.success("project files are already up to date");
+        return Ok(());
+    }
+
+    for path in &changed {
+        ui.info(format!("updated {}", path.display()));
+    }
+    ui.success(format!("{} file(s) updated", changed.len()));
+    Ok(())
+}
+
+/// Generates the Gradle wrapper so the project stays usable without andx.
+fn generate_wrapper(
+    ui: &Ui,
+    opts: &GlobalOptions,
+    target: &Path,
+    manifest: &AndxManifest,
+) -> Result<()> {
+    let home = AndxHome::resolve()?;
+    let options = opts.toolchain_options(&home)?;
+
+    if !options.may_install() {
+        ui.warn("skipping the Gradle wrapper (offline or --no-install)");
+        ui.info("run `andx build` later to generate it");
+        return Ok(());
+    }
+
+    // A wrapper needs a JDK and a Gradle distribution but not the Android SDK.
+    let jdk = toolchain::ensure_jdk(&home, manifest, &options, ui, true)?;
+    let downloader = options.downloader(&home)?;
+    let progress = gradle::progress(opts.verbose);
+    let gradle_bin = gradle::ensure_distribution(
+        &downloader,
+        &home,
+        &manifest.gradle.version,
+        options.gradle_mirror.as_deref(),
+        options.strict_mirror,
+        &progress,
+    )?;
+
+    ui.step(1, 1, "generating the Gradle wrapper");
+    let env = vec![("JAVA_HOME".to_string(), jdk.home.display().to_string())];
+    gradle::generate_wrapper(&gradle_bin, target, &manifest.gradle.version, &env)?;
+    ui.success("Gradle wrapper generated");
+    Ok(())
+}
+
+/// Uses the current directory name when `andx init` is called without a name.
+fn derive_name_from(dir: &Path) -> Result<String> {
+    dir.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| {
+            Error::project("cannot infer a project name from the current directory")
+                .hint("andx init hello")
+        })
+}
+
+/// Convenience for tests: the manifest `andx init` would write.
+pub fn planned_manifest(name: &str) -> Result<AndxManifest> {
+    let normalized = naming::normalize_project_name(name)?;
+    let manifest = project::default_manifest(&normalized);
+    config::validate::validate(&manifest)?;
+    Ok(manifest)
+}
+
+/// Path of the project directory `andx init <name>` would create.
+pub fn planned_directory(base: &Path, name: &str) -> Result<PathBuf> {
+    Ok(base.join(naming::normalize_project_name(name)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planned_manifest_is_valid_and_normalized() {
+        let manifest = planned_manifest("My-App").expect("valid");
+        assert_eq!(manifest.project.name, "my_app");
+        assert_eq!(manifest.app_id(), "com.example.my_app");
+    }
+
+    #[test]
+    fn illegal_names_are_rejected_before_touching_disk() {
+        assert!(planned_manifest("2fa").is_err());
+        assert!(planned_manifest("").is_err());
+    }
+
+    #[test]
+    fn planned_directory_uses_the_normalized_name() {
+        let dir = planned_directory(Path::new("/tmp"), "Hello World").expect("path");
+        assert_eq!(dir, Path::new("/tmp/hello_world"));
+    }
+}

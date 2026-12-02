@@ -1,0 +1,323 @@
+//! Gradle distribution management and invocation.
+//!
+//! andx owns the Gradle *distribution* (download, verify, install) and hands the
+//! build to the real Gradle. The generated project still gets a standard wrapper
+//! pointing at `services.gradle.org`, so deleting andx keeps the project usable
+//! (`docs/toolchain.md` §5).
+
+use std::path::{Path, PathBuf};
+
+use crate::archive;
+use crate::cache::AndxHome;
+use crate::error::{Error, Result};
+use crate::net::{Checksum, DownloadRequest, Downloader, PercentProgress, Progress};
+use crate::process::{CommandSpec, is_executable, run_capture, tool_in};
+
+/// Base URL of the official distribution repository.
+pub const DISTRIBUTIONS: &str = "https://services.gradle.org/distributions";
+
+/// Download URL for a `-bin` distribution.
+pub fn distribution_url(version: &str) -> String {
+    format!("{DISTRIBUTIONS}/gradle-{version}-bin.zip")
+}
+
+/// URL of the published sha256 sidecar.
+pub fn checksum_url(version: &str) -> String {
+    format!("{DISTRIBUTIONS}/gradle-{version}-bin.zip.sha256")
+}
+
+/// Ensures the distribution for `version` is installed, returning `bin/gradle`.
+///
+/// A `[mirror] gradle` from the global config is tried first; unless
+/// `strict_mirror` is set the official host is the fallback. The sha256 sidecar
+/// is fetched from the same source as the archive, so mirror bytes are still
+/// verified against a published digest.
+pub fn ensure_distribution(
+    downloader: &Downloader,
+    home: &AndxHome,
+    version: &str,
+    mirror: Option<&str>,
+    strict: bool,
+    progress: &dyn Progress,
+) -> Result<PathBuf> {
+    let target = home.gradle(version);
+    let binary = tool_in(&target, "gradle");
+    if is_executable(&binary) {
+        return Ok(binary);
+    }
+
+    home.ensure_layout()?;
+
+    let mut last_error: Option<Error> = None;
+
+    for checksum_url in
+        crate::config::global::candidate_urls(mirror, &checksum_url(version), strict)
+    {
+        let checksum_text =
+            match downloader.fetch_text(&checksum_url, std::time::Duration::from_secs(24 * 3600)) {
+                Ok(text) => text,
+                Err(err) => {
+                    last_error = Some(err);
+                    continue;
+                }
+            };
+        let checksum = parse_checksum(&checksum_text)?;
+
+        for candidate in
+            crate::config::global::candidate_urls(mirror, &distribution_url(version), strict)
+        {
+            let request = DownloadRequest::new(candidate, format!("Gradle {version}"))
+                .with_checksum(checksum.clone());
+            match downloader.fetch_with_progress(&request, progress) {
+                Ok(archive_path) => return install_from_archive(home, version, &archive_path),
+                Err(err) => last_error = Some(err),
+            }
+        }
+    }
+
+    Err(last_error.unwrap_or_else(|| {
+        Error::network(format!("no download source available for Gradle {version}"))
+            .hint("check [mirror] gradle in the global config")
+    }))
+}
+
+/// Parses a Gradle `.sha256` sidecar (`<hex>` or `<hex>  <file>`).
+pub fn parse_checksum(text: &str) -> Result<Checksum> {
+    let hex = text
+        .split_whitespace()
+        .next()
+        .filter(|value| value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            Error::network("the Gradle checksum file is malformed")
+                .why(format!("unexpected contents: {}", text.trim()))
+                .hint("retry; if it persists, the mirror may be broken")
+        })?;
+    Checksum::parse(hex)
+}
+
+/// Installs a verified distribution archive into `ANDX_HOME/toolchains/gradle/<v>`.
+pub fn install_from_archive(
+    home: &AndxHome,
+    version: &str,
+    archive_path: &Path,
+) -> Result<PathBuf> {
+    let target = home.gradle(version);
+    let binary = tool_in(&target, "gradle");
+    if is_executable(&binary) {
+        return Ok(binary);
+    }
+
+    home.ensure_layout()?;
+    let staging = home
+        .tmp()
+        .join(format!("install-gradle-{version}-{}", std::process::id()));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(|err| Error::io(&staging, err))?;
+    }
+
+    let result = (|| {
+        archive::extract_zip(archive_path, &staging, archive::DEFAULT_SIZE_CAP)?;
+
+        // The archive contains `gradle-<version>/`.
+        let extracted = staging.join(format!("gradle-{version}"));
+        let extracted = if extracted.is_dir() {
+            extracted
+        } else {
+            single_directory(&staging)?
+        };
+
+        let candidate = tool_in(&extracted, "gradle");
+        if !is_executable(&candidate) {
+            return Err(Error::network(
+                "the Gradle distribution contains no executable bin/gradle",
+            )
+            .why(format!("{} is missing", candidate.display()))
+            .hint("report this as a bug"));
+        }
+
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+        }
+        if !target.exists() {
+            std::fs::rename(&extracted, &target).map_err(|err| Error::io(&target, err))?;
+        }
+        Ok(tool_in(&target, "gradle"))
+    })();
+
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+fn single_directory(staging: &Path) -> Result<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(staging)
+        .map_err(|err| Error::io(staging, err))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    match dirs.len() {
+        1 => Ok(dirs.remove(0)),
+        _ => Err(
+            Error::network("the Gradle archive has an unexpected layout")
+                .why(format!("found {} top-level directories", dirs.len()))
+                .hint("report this as a bug"),
+        ),
+    }
+}
+
+/// Runs Gradle with `args` inside `project_dir`.
+///
+/// Output is inherited so the user sees Gradle's own progress; the exit status
+/// is returned for the caller to map onto an andx exit code.
+pub fn invoke(
+    gradle_bin: &Path,
+    project_dir: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    offline: bool,
+) -> Result<std::process::ExitStatus> {
+    let mut spec = CommandSpec::new(gradle_bin)
+        .current_dir(project_dir)
+        .args(args.iter().map(String::as_str));
+
+    if offline {
+        spec = spec.arg("--offline");
+    }
+    for (key, value) in env {
+        spec = spec.env(key.clone(), value.clone());
+    }
+
+    let status = crate::process::run_inherit(&spec)?;
+    if status.success() {
+        Ok(status)
+    } else {
+        Err(Error::build(format!("Gradle failed ({status})"))
+            .why(format!("command: {}", spec.display()))
+            .hint("fix the reported Gradle error and retry"))
+    }
+}
+
+/// Generates `gradlew`, `gradle/wrapper/` using the managed distribution.
+pub fn generate_wrapper(
+    gradle_bin: &Path,
+    project_dir: &Path,
+    version: &str,
+    env: &[(String, String)],
+) -> Result<()> {
+    let mut spec = CommandSpec::new(gradle_bin)
+        .current_dir(project_dir)
+        .arg("wrapper")
+        .args(["--gradle-version", version, "--distribution-type", "bin"]);
+
+    for (key, value) in env {
+        spec = spec.env(key.clone(), value.clone());
+    }
+
+    let output = run_capture(&spec)?;
+    if !output.succeeded() {
+        return Err(Error::build("failed to generate the Gradle wrapper")
+            .why(tail(&output.combined(), 10))
+            .hint("run andx init --sync"));
+    }
+
+    let wrapper = project_dir.join("gradlew");
+    if !wrapper.is_file() {
+        return Err(Error::build("the Gradle wrapper was not created")
+            .why(format!("{} does not exist", wrapper.display()))
+            .hint("report this as a bug"));
+    }
+
+    crate::process::make_executable(&wrapper)?;
+    Ok(())
+}
+
+fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+/// Progress reporter for distribution downloads.
+pub fn progress(verbose: bool) -> PercentProgress {
+    PercentProgress::new("Gradle", !verbose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_follow_the_official_layout() {
+        assert_eq!(
+            distribution_url("9.9.3"),
+            "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip"
+        );
+        assert_eq!(
+            checksum_url("9.9.3"),
+            "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip.sha256"
+        );
+    }
+
+    #[test]
+    fn parses_bare_and_decorated_checksums() {
+        let hex = "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b";
+        assert!(parse_checksum(hex).is_ok());
+        assert!(parse_checksum(&format!("{hex}  gradle-9.9.3-bin.zip")).is_ok());
+        assert!(parse_checksum(&format!("{hex}\n")).is_ok());
+    }
+
+    #[test]
+    fn rejects_malformed_checksums() {
+        assert!(parse_checksum("").is_err());
+        assert!(parse_checksum("too-short").is_err());
+        assert!(parse_checksum(&"z".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn installs_the_distribution_and_finds_the_binary() {
+        if cfg!(windows) {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = AndxHome::at(dir.path());
+        home.ensure_layout().expect("layout");
+
+        let archive_path = dir.path().join("gradle-9.9.3-bin.zip");
+        let script = "#!/bin/sh\necho 'Gradle 9.9.3'\n";
+        let file = std::fs::File::create(&archive_path).expect("create");
+        let mut writer = zip::ZipWriter::new(file);
+        let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+        writer
+            .start_file("gradle-9.9.3/bin/gradle", options)
+            .expect("start");
+        std::io::Write::write_all(&mut writer, script.as_bytes()).expect("write");
+        writer.finish().expect("finish");
+
+        let binary = install_from_archive(&home, "9.9.3", &archive_path).expect("install");
+        assert_eq!(binary, home.gradle("9.9.3").join("bin").join("gradle"));
+        assert!(is_executable(&binary), "bin/gradle must be executable");
+    }
+
+    #[test]
+    fn rejects_an_archive_without_a_gradle_binary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = AndxHome::at(dir.path());
+        home.ensure_layout().expect("layout");
+
+        let archive_path = dir.path().join("gradle-bad-bin.zip");
+        let file = std::fs::File::create(&archive_path).expect("create");
+        let mut writer = zip::ZipWriter::new(file);
+        let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+        writer
+            .start_file("gradle-bad/README.txt", options)
+            .expect("start");
+        std::io::Write::write_all(&mut writer, b"nothing here").expect("write");
+        writer.finish().expect("finish");
+
+        let err = install_from_archive(&home, "bad", &archive_path).unwrap_err();
+        assert!(
+            err.summary().contains("no executable bin/gradle"),
+            "got: {err}"
+        );
+        assert!(!home.gradle("bad").exists());
+    }
+}
