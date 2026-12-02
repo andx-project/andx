@@ -1,0 +1,93 @@
+name: release
+
+# Builds static musl binaries and publishes them with checksums.
+# andx's installer requires a sibling `.sha256` file next to each asset.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            arch: x86_64
+          - target: aarch64-unknown-linux-musl
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          # aarch64 needs a cross linker; x86_64 uses the host one.
+          if [ "${{ matrix.arch }}" = "aarch64" ]; then
+            sudo apt-get install -y gcc-aarch64-linux-gnu
+          fi
+
+      - name: Configure linker
+        run: |
+          if [ "${{ matrix.arch }}" = "aarch64" ]; then
+            echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc' >> "$GITHUB_ENV"
+          fi
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify the binary is static
+        run: |
+          file "target/${{ matrix.target }}/release/andx"
+          if file "target/${{ matrix.target }}/release/andx" | grep -q "dynamically linked"; then
+            echo "refusing to publish a dynamically linked musl binary" >&2
+            exit 1
+          fi
+
+      - name: Package and checksum
+        run: |
+          set -euo pipefail
+          asset="andx-${{ matrix.target }}"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/andx" "dist/${asset}"
+          chmod 755 "dist/${asset}"
+          (cd dist && sha256sum "${asset}" | cut -d' ' -f1 > "${asset}.sha256")
+          cat "dist/${asset}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: andx-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List assets
+        run: ls -l dist
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
