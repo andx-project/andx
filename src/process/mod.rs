@@ -204,7 +204,7 @@ impl Output {
 /// Runs a command and captures both streams.
 pub fn run_capture(spec: &CommandSpec) -> Result<Output> {
     let command_text = spec.display();
-    let output = spec.to_command().output().map_err(|err| {
+    let output = with_exec_retry(|| spec.to_command().output()).map_err(|err| {
         let summary = if err.kind() == std::io::ErrorKind::NotFound {
             format!("command not found: {}", spec.program.display())
         } else {
@@ -227,17 +227,18 @@ pub fn run_capture(spec: &CommandSpec) -> Result<Output> {
 /// Runs a command, forwarding its stdout/stderr to this process's streams.
 pub fn run_inherit(spec: &CommandSpec) -> Result<ExitStatus> {
     let command_text = spec.display();
-    let status = spec
-        .to_command()
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .map_err(|err| {
-            Error::build(format!("failed to run {command_text}"))
-                .why(err.to_string())
-                .caused_by(err)
-        })?;
+    let status = with_exec_retry(|| {
+        spec.to_command()
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+    })
+    .map_err(|err| {
+        Error::build(format!("failed to run {command_text}"))
+            .why(err.to_string())
+            .caused_by(err)
+    })?;
     Ok(status)
 }
 
@@ -262,6 +263,50 @@ pub fn is_set(value: Option<&OsStr>) -> bool {
     value
         .map(|v| !v.to_string_lossy().trim().is_empty())
         .unwrap_or(false)
+}
+
+/// How many times a spawn is attempted before ETXTBSY is reported.
+const EXEC_ATTEMPTS: u32 = 8;
+
+/// `ETXTBSY`. The same value is used on Linux and macOS.
+#[cfg(unix)]
+const TEXT_FILE_BUSY: i32 = 26;
+
+#[cfg(unix)]
+fn is_text_file_busy(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(TEXT_FILE_BUSY)
+}
+
+#[cfg(not(unix))]
+fn is_text_file_busy(_err: &std::io::Error) -> bool {
+    false
+}
+
+/// Spawns, retrying briefly while the target binary is still being written.
+///
+/// `execve` returns ETXTBSY when any process still holds the file open for
+/// writing. That is a race, not a broken installation: another thread may have
+/// forked between `write()` and `exec()` (inheriting the descriptor until it
+/// execs), or a concurrent andx process may be extracting the same toolchain.
+/// Retrying turns a spurious failure into a short pause.
+fn with_exec_retry<T, F>(mut attempt: F) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    let mut backoff = std::time::Duration::from_millis(5);
+    let mut tries = 1;
+
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(err) if is_text_file_busy(&err) && tries < EXEC_ATTEMPTS => {
+                std::thread::sleep(backoff);
+                backoff *= 2;
+                tries += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +339,49 @@ mod tests {
     fn missing_program_is_an_environment_error() {
         let err = run_capture(&CommandSpec::new("andx-definitely-not-installed")).unwrap_err();
         assert!(err.summary().contains("command not found"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn text_file_busy_is_retried_until_the_writer_lets_go() {
+        use std::cell::Cell;
+
+        let attempts = Cell::new(0);
+        let result: std::io::Result<u8> = with_exec_retry(|| {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() < 3 {
+                Err(std::io::Error::from_raw_os_error(TEXT_FILE_BUSY))
+            } else {
+                Ok(7)
+            }
+        });
+
+        assert_eq!(result.expect("retried"), 7);
+        assert_eq!(attempts.get(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn text_file_busy_gives_up_and_surfaces_the_error() {
+        let result: std::io::Result<u8> =
+            with_exec_retry(|| Err(std::io::Error::from_raw_os_error(TEXT_FILE_BUSY)));
+
+        let err = result.expect_err("must not retry forever");
+        assert_eq!(err.raw_os_error(), Some(TEXT_FILE_BUSY));
+    }
+
+    #[test]
+    fn other_spawn_errors_are_not_retried() {
+        use std::cell::Cell;
+
+        let attempts = Cell::new(0);
+        let result: std::io::Result<u8> = with_exec_retry(|| {
+            attempts.set(attempts.get() + 1);
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+
+        assert!(result.is_err());
+        assert_eq!(attempts.get(), 1, "only ETXTBSY is worth retrying");
     }
 
     #[test]

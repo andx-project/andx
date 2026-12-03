@@ -155,6 +155,8 @@ v0.1.0 发布后首次用真实 keystore 跑 `andx build --release`，暴露了�
 | 未签名 APK 被视为成功 | `locate_apk` 扫到 `app-release-unsigned.apk` 就返回，`--release` 打印 `✓ built ...-unsigned.apk` 且退出码 0 | release 构建跳过 `-unsigned.apk`，只找到未签名产物时报 `BuildError` 并说明原因 |
 | keystore 路径按 `app/` 解析 | 按文档把 `store_file` 写成相对项目根的路径，构建失败：`Keystore file '.../app/release.keystore' not found` | 生成的 `signingConfig` 改用 `rootProject.file(...)`，锚定项目根 |
 
+另有一处**偶发的 CI 失败**（约 5% 概率）被压测定位：`jdk::install` 的测试与 CI 上都会出现 `Text file busy (os error 26)`。原因是 `execve` 在目标文件仍被某个进程以写方式打开时返回 ETXTBSY——多线程测试里 fork 与写文件交错，真实场景则是两个 andx 进程共享 `~/.andx` 时一个在解压、一个在执行。进程层现在对 ETXTBSY 做最多 8 次指数退避重试，压测 60 轮 0 失败。
+
 顺带修掉的体验问题：
 
 - `[signing]` 的 keystore 缺失、密码环境变量未设置，原先都会落到 Gradle 堆栈末尾；现在构建前就给出四段式错误（含 `export ...` 的具体命令）。

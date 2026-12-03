@@ -155,6 +155,8 @@ The first `andx build --release` with a real keystore — after v0.1.0 shipped �
 | unsigned APK counted as success | `locate_apk` returned `app-release-unsigned.apk`, so `--release` printed `✓ built ...-unsigned.apk` with exit code 0 | release builds skip `-unsigned.apk`; finding only an unsigned artifact raises a `BuildError` that explains the cause |
 | keystore path resolved against `app/` | a documented root-relative `store_file` failed with `Keystore file '.../app/release.keystore' not found` | the generated `signingConfig` uses `rootProject.file(...)` to anchor at the project root |
 
+A separate **flaky CI failure** (about 5% of runs) was pinned down by stress-running the suite: `Text file busy (os error 26)`. `execve` returns ETXTBSY while any process still holds the target file open for writing — in tests it is the fork/write interleaving, in real use it is two andx processes sharing `~/.andx` while one extracts a toolchain and the other runs it. The process layer now retries ETXTBSY up to 8 times with exponential backoff; 60 stress runs, 0 failures.
+
 Also fixed while in there:
 
 - a missing keystore or unset password variable used to surface as the tail of a Gradle stack trace; both now fail before Gradle with the four-part error and the exact `export ...` command.
