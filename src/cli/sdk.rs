@@ -13,6 +13,7 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions, command: SdkCommand) -> Result<()>
     match command {
         SdkCommand::List => list(ui, opts),
         SdkCommand::Install { api } => install(ui, opts, &api),
+        SdkCommand::Uninstall { package } => uninstall(ui, opts, &package),
         SdkCommand::Update => update(ui, opts),
         SdkCommand::Doctor => doctor(ui, opts),
     }
@@ -153,6 +154,85 @@ fn install(ui: &Ui, opts: &GlobalOptions, api: &str) -> Result<()> {
         ));
     }
 
+    Ok(())
+}
+
+/// Removes an installed platform, build-tools revision or system image.
+///
+/// Only andx-managed SDKs are touched: an SDK that belongs to Android Studio is
+/// not andx's to delete, and removing it could break the user's other projects.
+fn uninstall(ui: &Ui, opts: &GlobalOptions, spec: &str) -> Result<()> {
+    let package = Package::parse(spec).ok_or_else(|| {
+        Error::config(format!("`{spec}` is not an SDK package"))
+            .why("expected an API level, `platforms;android-36`, or `build-tools;36.0.0`")
+            .hint("andx sdk list")
+    })?;
+
+    let home = home()?;
+    let candidates = android_sdk::detect(&home);
+    let sdk = android_sdk::select(&candidates).ok_or_else(|| {
+        Error::environment("no Android SDK found")
+            .why("andx looked at ANDROID_HOME, ~/Android/Sdk, /opt/android-sdk and ANDX_HOME")
+            .hint("andx sdk list")
+    })?;
+
+    if sdk.source != android_sdk::SdkSource::AndxManaged {
+        return Err(
+            Error::environment("refusing to modify an SDK that andx does not manage")
+                .why(format!(
+                    "{} comes from {}",
+                    sdk.root.path().display(),
+                    match sdk.source {
+                        android_sdk::SdkSource::Environment =>
+                            "ANDROID_HOME/ANDROID_SDK_ROOT, so it belongs to your environment",
+                        _ => "a system location, so it may belong to Android Studio",
+                    }
+                ))
+                .hint("use sdkmanager, or `andx sdk list` to see the andx-managed SDK"),
+        );
+    }
+
+    let Some(path) = package.install_dir(sdk.root.path()) else {
+        return Err(
+            Error::config(format!("`{}` cannot be removed", package.legacy_name()))
+                .why("platform-tools and emulator are shared by every build and by andx itself")
+                .hint("andx sdk list"),
+        );
+    };
+
+    if !path.is_dir() {
+        ui.success(format!("{} is not installed", package.display_name()));
+        return Ok(());
+    }
+
+    // A concurrent install would be corrupted by deleting its staging area.
+    let active = home.active_locks()?;
+    if let Some(lock) = active.first() {
+        return Err(Error::environment("another andx process is using the SDK")
+            .why(format!("{} is locked", lock.display()))
+            .hint("wait for the running andx command to finish, then retry"));
+    }
+
+    let size = crate::cache::path_size(&path);
+    ui.info(format!("SDK root: {}", sdk.root.path().display()));
+    ui.info(format!("remove:   {}", path.display()));
+    ui.info(format!("size:     {}", crate::cache::human_bytes(size)));
+
+    if !opts.yes {
+        return Err(
+            Error::project(format!("confirm removing {}", package.display_name()))
+                .why("this deletes the package directory and cannot be undone")
+                .fixable("runs the removal without asking")
+                .hint(format!("andx sdk uninstall {} --yes", spec)),
+        );
+    }
+
+    std::fs::remove_dir_all(&path).map_err(|err| Error::io(&path, err))?;
+    ui.success(format!(
+        "removed {} ({})",
+        package.display_name(),
+        crate::cache::human_bytes(size)
+    ));
     Ok(())
 }
 

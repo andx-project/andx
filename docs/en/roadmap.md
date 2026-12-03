@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's first item `andx init .` is implemented (v0.2.0 pending)
+> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's import plus cache/SDK management released as v0.2.0
 > Related docs: all docs/
 
 ## 1. Phase Overview
@@ -100,7 +100,7 @@ Dependencies (parallelism allowed): steps 2-5 are mutually independent and can r
 | 10 `andx run` | ✅ | **verified end-to-end on a real emulator**: install → aapt launcher resolution → am start, screenshot confirms "Hello, andx!" renders |
 | 11 `andx emulator` | ✅ | **measured**: create (auto-installs the system image), start (KVM, booted in 48 s, automatic `-no-window` when headless) |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS output matches TARGET.md §6 |
-| 12 tests | ✅ | 249 unit tests + 24 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
+| 12 tests | ✅ | 255 unit tests + 29 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
 | 13 container e2e | ✅ | full path executed in a clean Debian container on podman (6m25s): static binary → actionable doctor failure → init → SDK bootstrap (cmdline-tools + platform 37.2 + build-tools) → `BUILD SUCCESSFUL` → 12,834,668-byte APK. The script supports `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` for registry mirrors |; **now part of CI**: the `cold-e2e` workflow re-runs `doctor → init → build` in a cache-free Debian container on every relevant push, weekly, and on demand (GitHub runners have no usable KVM, so the `run` step is skipped explicitly); first run passed in 2026-12-03 in under five minutes
 | 14 release pipeline | ✅ | **v0.1.0 → v0.1.1 → v0.1.2 published** (v0.1.2: x86_64 7,325,784 bytes / aarch64 7,046,840 bytes with `.sha256`; a smoke run installs it after each release and walks the signed release build). v0.1.0: GitHub Actions builds x86_64 and aarch64 static musl binaries (7,297,608 / 6,970,960 bytes) with `.sha256` sidecars; the README one-liner installed it for real, then a cold `andx init hello` + `andx build` in a fresh `~/.andx` produced a 12,834,668-byte APK |
 
@@ -281,6 +281,44 @@ The real run exposed three defects in the new code, all fixed:
 
 A real hazard for the rest of Phase 2 also surfaced: deleting `toolchains/gradle/<v>` while that version's Gradle daemon is still alive leaves the daemon holding a classpath into the deleted distribution, and the next build fails with `NoSuchFileException`. It is recorded in the Phase 2 list below: `cache clean` / `sdk uninstall` must stop the daemon first.
 
+### v0.2.0 cache and SDK removal (2026-12-03)
+
+The day-to-day management half of Phase 2. Both commands follow one rule: **delete only what andx owns, and refuse while someone else is using it.**
+
+| Command | Scope | Refused when |
+|---|---|---|
+| `andx cache clean` | contents of `downloads/`, `cache/metadata`, `cache/dlcache`, `tmp/`; keeps `toolchains/`, `state/`, `tmp/locks` | another andx process holds a lock (exit code 1) |
+| `andx sdk uninstall <pkg>` | a single platform / build-tools / system-image directory | the SDK is not andx-managed (`ANDROID_HOME`, system paths); the package is `platform-tools` or `emulator`; `--yes` is missing |
+
+Design tradeoffs:
+
+- **No retention policy**: the cache is rebuildable by definition (cache.md §3), so everything is cleared. Predictable, and it never leaves "a little left over".
+- **Directory shells survive**: `ensure_layout` runs afterwards so the next command cannot fail on a missing directory.
+- **Concurrency guard** landed as a reusable `AndxHome::active_locks()`: every lock file is probed with `try_lock_exclusive`, and any holder aborts the command. It is the guard rail for every future destructive command too.
+- **`sdk uninstall` refuses shared packages**: `platform-tools` and `emulator` underpin every build and andx itself, so removing them would break `doctor` and `run`.
+- The exact path and size are printed before anything is deleted, keeping an irreversible action visible.
+
+Real output:
+
+```text
+$ andx cache clean
+cache root: /home/user/.andx
+✓ removed 3 entries (412.7 MB)
+kept: toolchains/ and state/
+
+$ andx sdk uninstall 36
+SDK root: /home/user/.andx/toolchains/android-sdk
+remove:   …/platforms/android-36
+size:     81.4 MB
+✗ confirm removing Android platform 36
+  Why: this deletes the package directory and cannot be undone
+  andx can fix this automatically: runs the removal without asking
+  Next step: andx sdk uninstall 36 --yes
+[exit 1]
+```
+
+Tests: 255 unit + 29 CLI (new cases for cache clearing, lock contention, package-spec parsing, refusing a non-andx SDK, refusing shared packages, and the idempotent "not installed" path).
+
 ### MVP Acceptance (clean Linux machine, no Android Studio)
 
 ```bash
@@ -297,9 +335,9 @@ andx run           # installs and launches
 Status check (2026-12-03) so nothing gets rebuilt twice:
 
 - ✅ Already delivered in Phase 1: `andx sdk update`, `andx jdk uninstall`, mirror host rewriting with fallback (including `strict_mirror`), SOCKS5 proxy parsing
-- ⬜ `andx sdk uninstall` (remove a specific platform / build-tools)
-- ⬜ `andx cache clean` (clear `cache/`, `downloads/`, `tmp/` but keep toolchains)
-  - ⚠️ Known risk (found by real-run testing this round): deleting `toolchains/gradle/<v>` while that version's Gradle **daemon is still running** breaks the next build with `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`, because the daemon still holds the classpath of the deleted distribution. Removal commands must stop the daemon first (`gradle --stop`) or refuse to delete a toolchain in use.
+- ✅ `andx sdk uninstall <pkg>` (andx-managed SDKs only; refuses platform-tools/emulator; needs confirmation)
+- ✅ `andx cache clean` (clears cache contents, keeps `toolchains/` and `state/`, refuses while a lock is held)
+  - ⚠️ Still applies (found by real-run testing): deleting `toolchains/gradle/<v>` while that version's Gradle **daemon is still running** breaks the next build with `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`, because the daemon still holds the classpath of the deleted distribution. Removal commands must stop the daemon first (`gradle --stop`) or refuse to delete a toolchain in use.
 - ✅ `andx init .` imports an existing project (writes a 6-line `andx.toml`; Gradle stays the source of truth; delivered in this round)
 - ⬜ wrapper dists pre-seeding (avoid duplicate `./gradlew` downloads)
 - ⬜ `--json` structured output (errors and query commands)

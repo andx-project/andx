@@ -179,6 +179,170 @@ impl AndxHome {
         }
         Ok(removed)
     }
+
+    /// Clears everything that can be rebuilt: downloads, metadata, cached
+    /// archives and staging leftovers.
+    ///
+    /// Toolchains and user state are never touched (`docs/cache.md` §3). The
+    /// layout shells survive, and so do lock files, so two processes cannot both
+    /// start an install mid-clean.
+    pub fn clean_caches(&self) -> Result<Cleaned> {
+        let mut cleaned = Cleaned::default();
+        let locks = self.locks();
+
+        // `tmp/` holds in-flight staging; the lock files inside it must stay.
+        clear_children(&self.tmp(), Some(&locks), &mut cleaned)?;
+
+        for dir in [self.downloads(), self.metadata(), self.dlcache()] {
+            clear_children(&dir, None, &mut cleaned)?;
+        }
+
+        // Anything else that ended up under `cache/` is ours to drop too.
+        for entry in std::fs::read_dir(self.cache())
+            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_else(|_| vec![])
+        {
+            if entry == self.metadata() || entry == self.dlcache() {
+                continue;
+            }
+            remove_entry(&entry, &mut cleaned)?;
+        }
+
+        // `ensure_layout` expects these to exist, so recreate the empty shells.
+        self.ensure_layout()?;
+        Ok(cleaned)
+    }
+
+    /// Lock files currently held by another process.
+    ///
+    /// Used by destructive commands: deleting a `.part` file another andx is
+    /// writing, or a toolchain it is installing, corrupts that install.
+    pub fn active_locks(&self) -> Result<Vec<PathBuf>> {
+        let dir = self.locks();
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut active = Vec::new();
+        let entries = std::fs::read_dir(&dir).map_err(|err| Error::io(&dir, err))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| Error::io(&dir, err))?;
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "lock") {
+                continue;
+            }
+            let file = match OpenOptions::new().read(true).write(true).open(&path) {
+                Ok(file) => file,
+                Err(_) => continue,
+            };
+            // Held elsewhere → the lock cannot be taken; otherwise release it.
+            if file.try_lock_exclusive().is_err() {
+                active.push(path);
+            } else {
+                let _ = fs2::FileExt::unlock(&file);
+            }
+        }
+
+        Ok(active)
+    }
+}
+
+/// Removes every child of `dir`, keeping the directory itself.
+fn clear_children(dir: &Path, skip: Option<&Path>, cleaned: &mut Cleaned) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+
+    let entries = std::fs::read_dir(dir).map_err(|err| Error::io(dir, err))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| Error::io(dir, err))?;
+        let path = entry.path();
+        if skip.is_some_and(|skip| path == skip) {
+            continue;
+        }
+        remove_entry(&path, cleaned)?;
+    }
+
+    Ok(())
+}
+
+/// Removes one file or directory tree, accumulating what was reclaimed.
+fn remove_entry(path: &Path, cleaned: &mut Cleaned) -> Result<()> {
+    let bytes = path_size(path);
+    let result = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+
+    match result {
+        Ok(()) => {
+            cleaned.bytes += bytes;
+            cleaned.entries += 1;
+            Ok(())
+        }
+        Err(err) => Err(Error::io(path, err)),
+    }
+}
+
+/// What [`AndxHome::clean_caches`] removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cleaned {
+    /// Total bytes reclaimed.
+    pub bytes: u64,
+    /// Number of top-level entries removed.
+    pub entries: usize,
+}
+
+impl Cleaned {
+    /// `12.3 MB` style size for reports.
+    pub fn human_bytes(&self) -> String {
+        human_bytes(self.bytes)
+    }
+}
+
+/// Recursive size of a file or directory.
+pub fn path_size(path: &Path) -> u64 {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if metadata.is_file() {
+        return metadata.len();
+    }
+    if !metadata.is_dir() {
+        return 0;
+    }
+
+    let mut total = 0;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            total += path_size(&entry.path());
+        }
+    }
+    total
+}
+
+/// Renders a byte count with one decimal place in the largest fitting unit.
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [(&str, u64); 4] = [
+        ("GB", 1024 * 1024 * 1024),
+        ("MB", 1024 * 1024),
+        ("KB", 1024),
+        ("B", 1),
+    ];
+
+    for (unit, scale) in UNITS {
+        if bytes >= scale {
+            let value = bytes as f64 / scale as f64;
+            return if unit == "B" {
+                format!("{bytes} B")
+            } else {
+                format!("{value:.1} {unit}")
+            };
+        }
+    }
+
+    "0 B".to_string()
 }
 
 /// Stable short key for a URL, used as a cache file name.

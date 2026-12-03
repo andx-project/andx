@@ -82,7 +82,7 @@ fn help_lists_the_documented_commands() {
     assert_eq!(code(&output), 0);
     let text = stdout(&output);
     for command in [
-        "init", "build", "run", "doctor", "info", "sdk", "jdk", "emulator",
+        "init", "build", "run", "doctor", "info", "sdk", "jdk", "emulator", "cache",
     ] {
         assert!(
             text.contains(command),
@@ -163,6 +163,109 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     }
     files.sort();
     files
+}
+
+#[test]
+fn cache_clean_reclaims_downloads_but_keeps_the_toolchain() {
+    let sandbox = Sandbox::new();
+    let home = sandbox.home();
+
+    let write = |relative: &str, bytes: &[u8]| {
+        let path = home.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, bytes).expect("write");
+    };
+    write("downloads/pending.part", &[0u8; 2048]);
+    write("cache/dlcache/archive.zip", &[0u8; 4096]);
+    write("toolchains/jdk/21/bin/java", b"jdk");
+    write("state/licenses-accepted.json", b"{}");
+
+    let output = sandbox.run(sandbox.root(), &["cache", "clean"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    assert!(!home.join("downloads/pending.part").exists());
+    assert!(!home.join("cache/dlcache/archive.zip").exists());
+    assert!(
+        home.join("toolchains/jdk/21/bin/java").is_file(),
+        "toolchains must survive `cache clean`"
+    );
+    assert!(
+        home.join("state/licenses-accepted.json").is_file(),
+        "user state must survive `cache clean`"
+    );
+    let text = stdout(&output);
+    assert!(
+        text.contains("6.0 KB"),
+        "should report the space freed:\n{text}"
+    );
+}
+
+#[test]
+fn cache_clean_on_an_empty_cache_says_so() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(sandbox.root(), &["cache", "clean"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("nothing to clean"));
+}
+
+#[test]
+fn sdk_uninstall_requires_confirmation_and_only_touches_andx_sdks() {
+    let sandbox = Sandbox::new();
+    let home = sandbox.home();
+    let platform = home.join("toolchains/android-sdk/platforms/android-36");
+    std::fs::create_dir_all(&platform).expect("mkdir");
+    std::fs::write(platform.join("android.jar"), b"jar").expect("write");
+
+    // Without --yes nothing is deleted.
+    let output = sandbox.run(sandbox.root(), &["sdk", "uninstall", "36"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    assert!(platform.is_dir(), "must not delete without confirmation");
+    assert!(
+        stderr(&output).contains("--yes"),
+        "should show how to confirm:\n{}",
+        stderr(&output)
+    );
+
+    let output = sandbox.run(sandbox.root(), &["sdk", "uninstall", "36", "--yes"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(!platform.exists(), "the platform should be gone");
+    assert!(
+        home.join("toolchains/android-sdk").is_dir(),
+        "the SDK root itself must stay"
+    );
+}
+
+#[test]
+fn sdk_uninstall_rejects_a_package_it_does_not_own() {
+    let sandbox = Sandbox::new();
+    let home = sandbox.home();
+    // platform-tools is shared by every build; andx refuses to remove it.
+    std::fs::create_dir_all(home.join("toolchains/android-sdk/platform-tools")).expect("mkdir");
+
+    let output = sandbox.run(
+        sandbox.root(),
+        &["sdk", "uninstall", "platform-tools", "--yes"],
+    );
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot be removed"),
+        "got:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn sdk_uninstall_reports_a_package_that_is_not_installed() {
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.home().join("toolchains/android-sdk")).expect("mkdir");
+
+    let output = sandbox.run(
+        sandbox.root(),
+        &["sdk", "uninstall", "build-tools;33.0.0", "--yes"],
+    );
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("not installed"));
 }
 
 #[test]

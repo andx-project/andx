@@ -5,7 +5,7 @@
 //! `platforms/android-36` (verified in the Phase 1 experiment). Users never see
 //! either form — they ask for an API level.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::model::{AndxManifest, ApiLevel};
 
@@ -132,8 +132,6 @@ impl Package {
     /// starting a JVM.
     pub fn is_installed(&self, sdk_root: &Path) -> bool {
         match self.kind {
-            PackageKind::Platform => sdk_root.join(self.kind.dir()).join(&self.name).is_dir(),
-            PackageKind::BuildTools => sdk_root.join(self.kind.dir()).join(&self.name).is_dir(),
             PackageKind::PlatformTools => sdk_root
                 .join(self.kind.dir())
                 .join(crate::process::exe_name("adb"))
@@ -142,13 +140,60 @@ impl Package {
                 .join(self.kind.dir())
                 .join(crate::process::exe_name("emulator"))
                 .is_file(),
+            _ => self.install_dir(sdk_root).is_some_and(|path| path.is_dir()),
+        }
+    }
+
+    /// Directory holding the package, for the families stored as a plain folder.
+    ///
+    /// `None` for `platform-tools` and `emulator`: they are single directories
+    /// that other parts of andx assume exist, so `andx sdk uninstall` refuses
+    /// them rather than computing a path it would delete.
+    pub fn install_dir(&self, sdk_root: &Path) -> Option<PathBuf> {
+        match self.kind {
+            PackageKind::Platform | PackageKind::BuildTools => {
+                Some(sdk_root.join(self.kind.dir()).join(&self.name))
+            }
             PackageKind::SystemImage => {
                 let mut path = sdk_root.join(self.kind.dir());
                 for part in self.name.split(';') {
                     path = path.join(part);
                 }
-                path.is_dir()
+                Some(path)
             }
+            PackageKind::PlatformTools | PackageKind::Emulator => None,
+        }
+    }
+
+    /// Parses a package the way the SDK CLIs print it.
+    ///
+    /// Accepts `platforms;android-36`, `platforms/android-36`,
+    /// `build-tools;36.0.0`, `system-images;android-36;google_apis;x86_64`, and
+    /// a bare API level (`36`, `37.2`) as a shorthand for a platform.
+    pub fn parse(spec: &str) -> Option<Package> {
+        let spec = spec.trim();
+        if spec.is_empty() {
+            return None;
+        }
+
+        let normalized = spec.replace('/', ";");
+        let mut parts = normalized.split(';');
+        let first = parts.next()?.trim();
+        let rest: Vec<&str> = parts.map(str::trim).filter(|p| !p.is_empty()).collect();
+
+        match first {
+            "platforms" => {
+                let name = rest.first()?;
+                let api = ApiLevel::parse(name.strip_prefix("android-").unwrap_or(name))?;
+                Some(Package::platform(api))
+            }
+            "build-tools" => Some(Package::build_tools(*rest.first()?)),
+            "system-images" if rest.len() >= 3 => {
+                Some(Package::new(PackageKind::SystemImage, rest.join(";")))
+            }
+            "platform-tools" => Some(Package::platform_tools()),
+            "emulator" => Some(Package::emulator()),
+            _ => ApiLevel::parse(first).map(Package::platform),
         }
     }
 }
@@ -329,5 +374,45 @@ mod tests {
             "build-tools 37.0.0"
         );
         assert_eq!(Package::platform(test_api(37, 2)).version_hint(), "37.2");
+    }
+
+    #[test]
+    fn package_specs_parse_in_every_documented_form() {
+        for spec in ["36", "platforms;android-36", "platforms/android-36"] {
+            let package = Package::parse(spec).unwrap_or_else(|| panic!("{spec}"));
+            assert_eq!(package.legacy_name(), "platforms;android-36", "{spec}");
+        }
+
+        assert_eq!(
+            Package::parse("37.2").expect("bare level").legacy_name(),
+            "platforms;android-37.2"
+        );
+        assert_eq!(
+            Package::parse("build-tools;36.0.0")
+                .expect("build-tools")
+                .legacy_name(),
+            "build-tools;36.0.0"
+        );
+        assert_eq!(
+            Package::parse("system-images;android-36;google_apis;x86_64")
+                .expect("system image")
+                .install_dir(Path::new("/sdk"))
+                .expect("dir"),
+            Path::new("/sdk/system-images/android-36/google_apis/x86_64")
+        );
+
+        assert!(Package::parse("").is_none());
+        assert!(Package::parse("nonsense").is_none());
+    }
+
+    #[test]
+    fn shared_packages_have_no_removable_directory() {
+        let sdk = Path::new("/sdk");
+        assert_eq!(
+            Package::build_tools("36.0.0").install_dir(sdk),
+            Some(Path::new("/sdk/build-tools/36.0.0").to_path_buf())
+        );
+        assert_eq!(Package::platform_tools().install_dir(sdk), None);
+        assert_eq!(Package::emulator().install_dir(sdk), None);
     }
 }

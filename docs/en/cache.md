@@ -94,6 +94,7 @@ Key points:
 
 - `andx cache clean` (Phase 2): clears `downloads/`, `cache/`, and stale `tmp/` leftovers.
 - `andx sdk doctor` can report SDK usage and unused platform packages.
+- `andx sdk uninstall <pkg>` (delivered in v0.2.0): removes a platform, build-tools revision or system image. Only **andx-managed** SDKs are eligible (an `ANDROID_HOME` or system SDK belongs to the user or Android Studio and is refused); `platform-tools` and `emulator` cannot be removed because every build and andx itself depend on them; `--yes` is required, and the exact path and size are printed first.
 - MVP does no automatic quota management, but checks free disk space before downloads with scenario-based thresholds: below 5 GB free warns for the base toolchain (JDK/Gradle/SDK); below 10 GB warns when emulator system images are involved.
 
 ## 9. Multi-User / Multi-Machine (Phase 3 outlook)

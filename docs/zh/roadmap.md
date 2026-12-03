@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 首项 `andx init .` 已实现（待发布为 v0.2.0）
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入与缓存/SDK 管理已发布 v0.2.0
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -100,7 +100,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 | 10 `andx run` | ✅ | **已在真实模拟器上端到端验证**：install → aapt 解析 launcher → am start，截图确认 "Hello, andx!" 渲染 |
 | 11 `andx emulator` | ✅ | **已实测**：create（自动装 system-image）、start（KVM、48s 引导完成、无显示时自动 `-no-window`） |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS 输出与 TARGET.md §6 一致 |
-| 12 测试 | ✅ | 249 个单元测试 + 24 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
+| 12 测试 | ✅ | 255 个单元测试 + 29 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
 | 13 容器 e2e | ✅ | podman 干净 Debian 容器内跑通完整路径（6m25s）：静态二进制 → doctor 可行动报错 → init → SDK 引导（cmdline-tools + platform 37.2 + build-tools）→ `BUILD SUCCESSFUL` → APK 12834668 字节。脚本支持 `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` 适配镜像站 |；**已纳入 CI**：`cold-e2e` 工作流在 push/每周定时/手动触发时，用无缓存挂载的干净 Debian 容器重跑 `doctor → init → build`（GitHub runner 无可用 KVM，`run` 步骤显式跳过并说明），2026-12-03 首次运行 5 分钟内通过
 | 14 发布管道 | ✅ | **已发布 v0.1.0 → v0.1.1 → v0.1.2**（最新 v0.1.2：x86_64 7,325,784 字节 / aarch64 7,046,840 字节 + `.sha256`，发布后 smoke 自动安装并走完签名 release 构建）。v0.1.0：GitHub Actions 构建 x86_64 + aarch64 静态 musl 二进制（7,297,608 / 6,970,960 字节）并附 `.sha256`；README 的 `curl \| sh` 一行命令实测安装成功，随后从零 `~/.andx` 冷启动 `andx init hello` + `andx build` 产出 12,834,668 字节 APK |
 
@@ -281,6 +281,44 @@ BUILD SUCCESSFUL in 15m 52s
 
 另发现一个与 Phase 2 后续命令相关的真实风险：删除 `toolchains/gradle/<v>` 时若该版本 Gradle daemon 仍在运行，daemon 持有已删分发的 classpath，下一次构建会报 `NoSuchFileException`。已记入下方 Phase 2 清单，`cache clean`/`sdk uninstall` 必须先停 daemon。
 
+### v0.2.0 缓存与 SDK 删除（2026-12-03）
+
+Phase 2 的日常管理部分。两条命令的共同原则：**只删自己拥有的东西，并且在并发时拒绝。**
+
+| 命令 | 作用范围 | 拒绝的情况 |
+|---|---|---|
+| `andx cache clean` | `downloads/`、`cache/metadata`、`cache/dlcache`、`tmp/` 的**内容**；保留 `toolchains/`、`state/`、`tmp/locks` | 有 andx 进程持锁（退出码 1） |
+| `andx sdk uninstall <pkg>` | 单个 platform / build-tools / system image 目录 | 非 andx 管理的 SDK（`ANDROID_HOME`、系统路径）；`platform-tools` / `emulator`；未加 `--yes` |
+
+设计取舍：
+
+- **不做保留期策略**：缓存按定义可重建（cache.md §3），默认清空全部内容，行为可预测，也不会出现“清完还剩一堆”。
+- **保留目录骨架**：清理后重新 `ensure_layout`，避免下一条命令因目录缺失而报错。
+- **并发保护**落成可复用的 `AndxHome::active_locks()`：用 `try_lock_exclusive` 探测每个锁文件，持有者存在即拒绝。这同时是未来任何删除类命令的护栏。
+- **`sdk uninstall` 不删除共享包**：`platform-tools` 与 `emulator` 是所有构建和 andx 自身的前提，删除后 `doctor`、`run` 都会坏，因此直接拒绝并说明原因。
+- 删除前打印**确切路径与占用大小**，把不可撤销的操作暴露在用户眼前。
+
+真实命令输出：
+
+```text
+$ andx cache clean
+cache root: /home/user/.andx
+✓ removed 3 entries (412.7 MB)
+kept: toolchains/ and state/
+
+$ andx sdk uninstall 36
+SDK root: /home/user/.andx/toolchains/android-sdk
+remove:   …/platforms/android-36
+size:     81.4 MB
+✗ confirm removing Android platform 36
+  Why: this deletes the package directory and cannot be undone
+  andx can fix this automatically: runs the removal without asking
+  Next step: andx sdk uninstall 36 --yes
+[exit 1]
+```
+
+测试：255 单元 + 29 CLI（新增缓存清理、锁占用拒绝、包名解析、非 andx SDK 拒绝、共享包拒绝、未安装包幂等）。
+
 ### MVP 验收标准（干净 Linux 机器，无需 Android Studio）
 
 ```bash
@@ -297,9 +335,9 @@ andx run           # 安装并启动
 状态标注（2026-12-03 核对，避免重复实现）：
 
 - ✅ 已在 Phase 1 交付：`andx sdk update`、`andx jdk uninstall`、镜像主机替换与回退（含 `strict_mirror`）、SOCKS5 代理解析
-- ⬜ `andx sdk uninstall`（删除指定 platform / build-tools）
-- ⬜ `andx cache clean`（清空 `cache/`、`downloads/`、`tmp/`，保留工具链）
-  - ⚠️ 已知风险（本轮实测发现）：删除 `toolchains/gradle/<v>` 时若该版本的 Gradle **daemon 仍在运行**，后续构建会因 daemon 持有已删除分发的 classpath 而报 `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`。删除类命令必须先停掉对应 daemon（`gradle --stop`）或拒绝删除正在使用的工具链。
+- ✅ `andx sdk uninstall <pkg>`（仅 andx 管理的 SDK；拒绝 platform-tools/emulator；需确认）
+- ✅ `andx cache clean`（清空缓存内容、保留 `toolchains/` 与 `state/`；有活跃锁时拒绝）
+  - ⚠️ 仍适用（本轮实测发现）：删除 `toolchains/gradle/<v>` 时若该版本的 Gradle **daemon 仍在运行**，后续构建会因 daemon 持有已删除分发的 classpath 而报 `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`。删除类命令必须先停掉对应 daemon（`gradle --stop`）或拒绝删除正在使用的工具链。
 - ✅ `andx init .` 导入已有项目（生成 6 行 `andx.toml`，Gradle 仍是事实源；本轮交付）
 - ⬜ wrapper dists 预置（避免 `./gradlew` 重复下载）
 - ⬜ `--json` 结构化输出（错误与查询类命令）

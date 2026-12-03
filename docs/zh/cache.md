@@ -92,8 +92,12 @@ ${ANDX_HOME:-~/.andx}/
 
 ## 8. 磁盘用量与清理
 
-- `andx cache clean`（Phase 2）：清空 `downloads/`、`cache/`、`tmp/` 中超过保留期的残留。
+- `andx cache clean`（v0.2.0 已交付）：清空 `downloads/`、`cache/metadata`、`cache/dlcache` 与 `tmp/`（保留 `tmp/locks`）的**全部内容**，保留 `toolchains/` 与 `state/`，并报告释放的字节数。实现会保留目录骨架，因此清理后布局仍然完整。
+  - 并发保护：清理前检查 `tmp/locks/*.lock`，若有其他 andx 进程持有锁则直接拒绝（退出码 1），避免删掉别人正在写的 `.part` 或正在解压的 staging。
+  - 不做保留期策略：默认清空所有可重建数据，行为可预测。
+- ⚠️ 删除**工具链**（`toolchains/gradle/<v>` 等）不在 `cache clean` 范围内，且必须谨慎：若该版本 Gradle daemon 仍在运行，daemon 持有已删除分发的 classpath，后续构建会报 `NoSuchFileException`。未来任何删除工具链的命令都应先 `gradle --stop` 或拒绝删除在用工具链。
 - `andx sdk doctor` 可报告 SDK 占用与未使用平台包。
+- `andx sdk uninstall <pkg>`（v0.2.0 已交付）：删除指定 platform / build-tools / system image。仅对 **andx 管理的 SDK** 生效（`ANDROID_HOME` 或系统路径下的 SDK 属于用户或 Android Studio，一律拒绝）；`platform-tools` 与 `emulator` 拒绝删除（每次构建与 andx 自身都依赖）；需 `--yes` 确认，执行前打印确切路径与占用大小。
 - MVP 不做自动配额管理，但下载前检查剩余磁盘空间，分场景阈值：基础工具链（JDK/Gradle/SDK）剩余 < 5GB 警告；涉及 emulator 系统镜像时 < 10GB 警告。
 
 ## 9. 多用户 / 多机器（Phase 3 展望）

@@ -6,7 +6,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/<owner>/andx/main/scripts/install.sh | sh
-#   ANDX_VERSION=0.1.2 sh scripts/install.sh
+#   ANDX_VERSION=0.2.0 sh scripts/install.sh
 #
 # Environment:
 #   ANDX_VERSION       version to install (default: latest)

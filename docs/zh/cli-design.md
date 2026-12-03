@@ -24,8 +24,11 @@ andx
 ├── sdk
 │   ├── list           列出已安装/可用 SDK 组件
 │   ├── install <api>  安装 platform、build-tools、platform-tools（build-tools 取 AGP 默认版本，非 `<api>.0.0`）
+│   ├── uninstall <pkg> 删除已安装的 platform / build-tools / system image（仅 andx 管理的 SDK，需确认）
 │   ├── update         更新已安装组件
 │   └── doctor         SDK 完整性检查（licenses、关键组件）
+├── cache
+│   └── clean          删除 downloads/、cache/、tmp/ 内容；保留 toolchains/ 与 state/
 ├── jdk
 │   ├── list           列出可用/已安装 JDK
 │   ├── install <v>    安装指定版本 JDK

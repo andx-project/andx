@@ -4,6 +4,7 @@
 //! declared once on [`Cli`] and are accepted after the subcommand as well.
 
 pub mod build;
+pub mod cache;
 pub mod doctor;
 pub mod emulator;
 pub mod info;
@@ -90,6 +91,12 @@ pub enum Command {
         command: SdkCommand,
     },
 
+    /// Manage the andx cache.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
+
     /// Manage JDK installations.
     Jdk {
         #[command(subcommand)]
@@ -112,10 +119,21 @@ pub enum SdkCommand {
         /// API level, e.g. 36.
         api: String,
     },
+    /// Remove an installed platform, build-tools or system image.
+    Uninstall {
+        /// Package, e.g. `36`, `platforms;android-36`, `build-tools;36.0.0`.
+        package: String,
+    },
     /// Update installed components.
     Update,
     /// Check SDK integrity (licenses, key components).
     Doctor,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCommand {
+    /// Delete downloaded archives and caches; toolchains and state are kept.
+    Clean,
 }
 
 #[derive(Debug, Subcommand)]
@@ -210,6 +228,7 @@ pub fn execute(cli: Cli) -> Result<()> {
         Command::Doctor => doctor::execute(&ui, &opts),
         Command::Info => info::execute(&ui, &opts),
         Command::Sdk { command } => sdk::execute(&ui, &opts, command),
+        Command::Cache { command } => cache::execute(&ui, &opts, command),
         Command::Jdk { command } => jdk::execute(&ui, &opts, command),
         Command::Emulator { command } => emulator::execute(&ui, &opts, command),
     }
