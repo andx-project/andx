@@ -117,6 +117,11 @@ scripts/e2e-container.sh
 ANDX_BASE_IMAGE=docker.m.daocloud.io/library/debian:trixie-slim scripts/e2e-container.sh
 ```
 
+The same script runs in CI (`.github/workflows/cold-e2e.yml`) on every relevant
+push, weekly, and on demand, with no caches mounted. GitHub's hosted runners have
+no usable `/dev/kvm`, so `andx run` is skipped there and the script says so; the
+emulator path is covered on a KVM host.
+
 Building the static musl binary locally needs a musl C toolchain (for `ring`):
 
 ```bash
