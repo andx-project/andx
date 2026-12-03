@@ -46,8 +46,10 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
         ui.info("run `andx init --sync` to refresh the managed configuration");
     }
 
+    require_synced(&cwd, &manifest)?;
+
     if release {
-        require_signing(&manifest)?;
+        require_signing(&manifest, &cwd)?;
     }
 
     let home = AndxHome::resolve()?;
@@ -87,20 +89,82 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
     Ok(Built { environment, apk })
 }
 
-/// Release builds must be signed; failing loudly beats shipping an unsigned APK.
-fn require_signing(manifest: &AndxManifest) -> Result<()> {
-    if manifest.signing.is_some() {
+/// Fails when managed Gradle regions disagree with `andx.toml`.
+///
+/// Building with a stale managed region silently ignores configuration the user
+/// just added (`docs/project-format.md` §4), so this is an error, not a warning.
+fn require_synced(project_dir: &Path, manifest: &AndxManifest) -> Result<()> {
+    let drifted = project::managed_drift(project_dir, manifest)?;
+    if drifted.is_empty() {
         return Ok(());
     }
 
+    let listed: Vec<String> = drifted.iter().map(|p| p.display().to_string()).collect();
+
     Err(
-        Error::config("release builds need a signing configuration, but none is defined")
-            .why("[signing] is missing from andx.toml")
-            .hint("add a [signing] section with store_file, key_alias and password env vars"),
+        Error::project("the project files are out of date with andx.toml")
+            .why(format!(
+                "{} still holds a configuration generated from an older andx.toml",
+                listed.join(", ")
+            ))
+            .fixable("rewrites the managed regions and keeps your own code")
+            .hint("andx init --sync"),
     )
 }
 
-/// Returns the APK path, verifying it exists.
+/// Release builds must be signed; failing loudly beats shipping an unsigned APK.
+fn require_signing(manifest: &AndxManifest, project_dir: &Path) -> Result<()> {
+    require_signing_with(manifest, project_dir, |name| std::env::var(name).ok())
+}
+
+/// Testable core of [`require_signing`]: the password source is injected.
+fn require_signing_with<F>(manifest: &AndxManifest, project_dir: &Path, env: F) -> Result<()>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let Some(signing) = &manifest.signing else {
+        return Err(Error::config(
+            "release builds need a signing configuration, but none is defined",
+        )
+        .why("[signing] is missing from andx.toml")
+        .hint("add a [signing] section with store_file, key_alias and password env vars"));
+    };
+
+    let keystore = project_dir.join(&signing.store_file);
+    if !keystore.is_file() {
+        return Err(Error::config("the signing keystore does not exist")
+            .why(format!(
+                "[signing] store_file = \"{}\" resolves to {}, which is not a file",
+                signing.store_file,
+                keystore.display()
+            ))
+            .hint(format!(
+                "create it with `keytool -genkeypair -keystore {} -alias {}` or fix store_file",
+                signing.store_file, signing.key_alias
+            )));
+    }
+
+    for variable in [
+        signing.store_password_env.as_str(),
+        signing.effective_key_password_env(),
+    ] {
+        if env(variable).is_some_and(|value| !value.is_empty()) {
+            continue;
+        }
+
+        return Err(Error::config(format!("{variable} is not set"))
+            .why(format!(
+                "[signing] reads the keystore password from {variable}, and andx never stores it"
+            ))
+            .hint(format!(
+                "export {variable}=... before running andx build --release"
+            )));
+    }
+
+    Ok(())
+}
+
+/// Returns the APK path, verifying it exists and — for release — is signed.
 pub fn locate_apk(project_dir: &Path, release: bool) -> Result<PathBuf> {
     let relative = if release { RELEASE_APK } else { DEBUG_APK };
     let path = project_dir.join(relative);
@@ -116,6 +180,7 @@ pub fn locate_apk(project_dir: &Path, release: bool) -> Result<PathBuf> {
         "app/build/outputs/apk/debug"
     });
 
+    let mut unsigned = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         let mut found: Vec<PathBuf> = entries
             .filter_map(|e| e.ok())
@@ -123,9 +188,24 @@ pub fn locate_apk(project_dir: &Path, release: bool) -> Result<PathBuf> {
             .filter(|p| p.extension().is_some_and(|ext| ext == "apk"))
             .collect();
         found.sort();
-        if let Some(apk) = found.into_iter().next() {
-            return Ok(apk);
+
+        for apk in found {
+            if release && is_unsigned(&apk) {
+                unsigned.push(apk);
+            } else {
+                return Ok(apk);
+            }
         }
+    }
+
+    if let Some(apk) = unsigned.first() {
+        return Err(Error::build("Gradle produced an unsigned release APK")
+            .why(format!(
+                "{} exists, but the build applied no signing configuration",
+                apk.display()
+            ))
+            .fixable("regenerates the signing block from andx.toml")
+            .hint("andx init --sync"));
     }
 
     Err(
@@ -133,6 +213,13 @@ pub fn locate_apk(project_dir: &Path, release: bool) -> Result<PathBuf> {
             .why(format!("{} does not exist", path.display()))
             .hint("run again with --verbose to see the Gradle output"),
     )
+}
+
+/// True for AGP's `*-unsigned.apk` outputs.
+fn is_unsigned(apk: &Path) -> bool {
+    apk.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with("-unsigned.apk"))
 }
 
 #[cfg(test)]
@@ -155,12 +242,38 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let other = dir
             .path()
-            .join("app/build/outputs/apk/release/app-release-unsigned.apk");
+            .join("app/build/outputs/apk/release/app-release-abi-arm64-v8a.apk");
         std::fs::create_dir_all(other.parent().expect("parent")).expect("mkdir");
         std::fs::write(&other, b"apk").expect("write");
 
         let found = locate_apk(dir.path(), true).expect("locate");
         assert_eq!(found, other);
+    }
+
+    #[test]
+    fn release_never_returns_an_unsigned_apk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let unsigned = dir
+            .path()
+            .join("app/build/outputs/apk/release/app-release-unsigned.apk");
+        std::fs::create_dir_all(unsigned.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&unsigned, b"apk").expect("write");
+
+        let err = locate_apk(dir.path(), true).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::Build);
+        assert!(err.summary().contains("unsigned"));
+    }
+
+    #[test]
+    fn debug_builds_still_accept_any_apk_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let apk = dir
+            .path()
+            .join("app/build/outputs/apk/debug/app-debug-unaligned.apk");
+        std::fs::create_dir_all(apk.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&apk, b"apk").expect("write");
+
+        assert_eq!(locate_apk(dir.path(), false).expect("locate"), apk);
     }
 
     #[test]
@@ -170,21 +283,53 @@ mod tests {
         assert_eq!(err.kind(), crate::error::ErrorKind::Build);
     }
 
+    fn signing_manifest(text: &str) -> AndxManifest {
+        toml::from_str(text).expect("parse")
+    }
+
+    const SIGNED: &str = "[project]\nname = \"hello\"\n[signing]\nstore_file = \"release.keystore\"\nkey_alias = \"release\"\nstore_password_env = \"PW\"\n";
+
     #[test]
     fn release_requires_signing_configuration() {
         let manifest: AndxManifest =
             toml::from_str("[project]\nname = \"hello\"\n").expect("parse");
-        let err = require_signing(&manifest).unwrap_err();
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let err = require_signing_with(&manifest, dir.path(), |_| Some("x".into())).unwrap_err();
         assert_eq!(err.kind(), crate::error::ErrorKind::Config);
         assert!(err.hint_text().unwrap().contains("[signing]"));
     }
 
     #[test]
+    fn release_rejects_a_missing_keystore() {
+        let manifest = signing_manifest(SIGNED);
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let err = require_signing_with(&manifest, dir.path(), |_| Some("x".into())).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::Config);
+        assert!(err.summary().contains("keystore"));
+        assert!(err.why_text().unwrap().contains("release.keystore"));
+    }
+
+    #[test]
+    fn release_rejects_a_missing_password_variable() {
+        let manifest = signing_manifest(SIGNED);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("release.keystore"), b"ks").expect("write");
+
+        let err = require_signing_with(&manifest, dir.path(), |_| None).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::Config);
+        assert!(err.summary().contains("PW"));
+        assert!(err.hint_text().unwrap().contains("export PW"));
+    }
+
+    #[test]
     fn release_passes_with_signing_configured() {
-        let manifest: AndxManifest = toml::from_str(
-            "[project]\nname = \"hello\"\n[signing]\nstore_file = \"k.keystore\"\nkey_alias = \"release\"\nstore_password_env = \"PW\"\n",
-        )
-        .expect("parse");
-        require_signing(&manifest).expect("signing is configured");
+        let manifest = signing_manifest(SIGNED);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("release.keystore"), b"ks").expect("write");
+
+        require_signing_with(&manifest, dir.path(), |_| Some("secret".into()))
+            .expect("signing is configured");
     }
 }

@@ -195,7 +195,9 @@ pub fn app_build_script(manifest: &AndxManifest) -> String {
         Some(signing) => format!(
             r#"    signingConfigs {{
         create("release") {{
-            storeFile = file("{store_file}")
+            // `store_file` is documented as relative to the project root, and
+            // this script lives in `app/`, so anchor it explicitly.
+            storeFile = rootProject.file("{store_file}")
             storePassword = System.getenv("{store_env}")
             keyAlias = "{alias}"
             keyPassword = System.getenv("{key_env}")
@@ -414,43 +416,7 @@ pub fn sync(dir: &Path, manifest: &AndxManifest) -> Result<Vec<PathBuf>> {
         }
 
         let existing = std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?;
-        let updated = match *relative {
-            "gradle/libs.versions.toml" => replace_region(
-                &existing,
-                Comment::Hash,
-                "catalog",
-                tail_of(&version_catalog(manifest), Comment::Hash, "catalog"),
-            ),
-            "gradle.properties" => replace_region(
-                &existing,
-                Comment::Hash,
-                "properties",
-                tail_of(&gradle_properties(), Comment::Hash, "properties"),
-            ),
-            "settings.gradle.kts" => replace_region(
-                &existing,
-                Comment::Slash,
-                "settings",
-                tail_of(&settings_script(manifest), Comment::Slash, "settings"),
-            ),
-            "build.gradle.kts" => replace_region(
-                &existing,
-                Comment::Slash,
-                "root-plugins",
-                tail_of(&root_build_script(), Comment::Slash, "root-plugins"),
-            ),
-            "app/build.gradle.kts" => replace_region(
-                &existing,
-                Comment::Slash,
-                "android-config",
-                tail_of(
-                    &app_build_script(manifest),
-                    Comment::Slash,
-                    "android-config",
-                ),
-            ),
-            _ => existing.clone(),
-        };
+        let updated = updated_file(relative, &existing, manifest);
 
         if updated != existing {
             let backup = path.with_extension("andx-bak");
@@ -461,6 +427,70 @@ pub fn sync(dir: &Path, manifest: &AndxManifest) -> Result<Vec<PathBuf>> {
     }
 
     Ok(changed)
+}
+
+/// Managed files whose content no longer matches `andx.toml` (read-only).
+///
+/// `docs/project-format.md` §4: `andx build` reports drift instead of silently
+/// building with a stale configuration — a `[signing]` section added to
+/// `andx.toml` after `andx init` would otherwise never reach Gradle.
+pub fn managed_drift(dir: &Path, manifest: &AndxManifest) -> Result<Vec<PathBuf>> {
+    let mut drifted = Vec::new();
+
+    for relative in SYNCABLE {
+        let path = dir.join(relative);
+        if !path.is_file() {
+            continue;
+        }
+
+        let existing = std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?;
+        if updated_file(relative, &existing, manifest) != existing {
+            drifted.push(PathBuf::from(relative));
+        }
+    }
+
+    Ok(drifted)
+}
+
+/// Replaces the managed region of one file, leaving user content untouched.
+fn updated_file(relative: &str, existing: &str, manifest: &AndxManifest) -> String {
+    match relative {
+        "gradle/libs.versions.toml" => replace_region(
+            existing,
+            Comment::Hash,
+            "catalog",
+            tail_of(&version_catalog(manifest), Comment::Hash, "catalog"),
+        ),
+        "gradle.properties" => replace_region(
+            existing,
+            Comment::Hash,
+            "properties",
+            tail_of(&gradle_properties(), Comment::Hash, "properties"),
+        ),
+        "settings.gradle.kts" => replace_region(
+            existing,
+            Comment::Slash,
+            "settings",
+            tail_of(&settings_script(manifest), Comment::Slash, "settings"),
+        ),
+        "build.gradle.kts" => replace_region(
+            existing,
+            Comment::Slash,
+            "root-plugins",
+            tail_of(&root_build_script(), Comment::Slash, "root-plugins"),
+        ),
+        "app/build.gradle.kts" => replace_region(
+            existing,
+            Comment::Slash,
+            "android-config",
+            tail_of(
+                &app_build_script(manifest),
+                Comment::Slash,
+                "android-config",
+            ),
+        ),
+        _ => existing.to_string(),
+    }
 }
 
 /// Extracts the inner body of a managed region from rendered text.
@@ -669,6 +699,63 @@ dependencies {\n    implementation(\"user:lib:1.0\")\n}\n";
         assert!(
             script.contains("System.getenv(\"ANDX_STORE_PASSWORD\")"),
             "key password defaults to the store password"
+        );
+        assert!(
+            script.contains("rootProject.file(\"release.keystore\")"),
+            "store_file is relative to the project root, not to app/"
+        );
+    }
+
+    #[test]
+    fn managed_drift_is_empty_right_after_generate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let m = manifest("hello");
+        generate(dir.path(), &m).expect("generate");
+
+        let drift = managed_drift(dir.path(), &m).expect("drift");
+        assert!(drift.is_empty(), "drift: {drift:?}");
+    }
+
+    #[test]
+    fn managed_drift_detects_a_changed_manifest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let m = manifest("hello");
+        generate(dir.path(), &m).expect("generate");
+
+        // Adding [signing] after init must be reported, not silently ignored.
+        let mut signed = m.clone();
+        signed.signing = Some(crate::config::SigningSection {
+            store_file: "release.keystore".to_string(),
+            key_alias: "release".to_string(),
+            store_password_env: "ANDX_STORE_PASSWORD".to_string(),
+            key_password_env: None,
+        });
+
+        let drift = managed_drift(dir.path(), &signed).expect("drift");
+        assert!(drift.iter().any(|p| p.ends_with("app/build.gradle.kts")));
+    }
+
+    #[test]
+    fn managed_drift_ignores_user_owned_content() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let m = manifest("hello");
+        generate(dir.path(), &m).expect("generate");
+
+        let app = dir.path().join("app/build.gradle.kts");
+        let text = std::fs::read_to_string(&app).expect("read");
+        std::fs::write(
+            &app,
+            text.replace(
+                "    implementation(libs.androidx.core.ktx)",
+                "    implementation(libs.androidx.core.ktx)\n    implementation(\"com.squareup.okhttp3:okhttp:5.0.0\")",
+            ),
+        )
+        .expect("write");
+
+        let drift = managed_drift(dir.path(), &m).expect("drift");
+        assert!(
+            drift.is_empty(),
+            "edits outside managed regions are not drift: {drift:?}"
         );
     }
 

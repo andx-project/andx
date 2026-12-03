@@ -285,3 +285,43 @@ fn malformed_manifest_is_reported_as_a_config_error() {
     let text = stderr(&output);
     assert!(text.contains("not a valid andx manifest"), "got:\n{text}");
 }
+
+#[test]
+fn build_refuses_a_stale_managed_region() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    sandbox.run(&work, &["init", "hello", "--no-install"]);
+    let project = work.join("hello");
+
+    // Adding [signing] after init leaves app/build.gradle.kts stale; building
+    // through it would silently produce an unsigned release APK.
+    let manifest = project.join("andx.toml");
+    let text = std::fs::read_to_string(&manifest).expect("read");
+    std::fs::write(
+        &manifest,
+        format!(
+            "{text}\n[signing]\nstore_file = \"release.keystore\"\nkey_alias = \"release\"\nstore_password_env = \"PW\"\n"
+        ),
+    )
+    .expect("write");
+
+    let output = sandbox.run(&project, &["build"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+
+    let text = stderr(&output);
+    assert!(text.contains("out of date"), "got:\n{text}");
+    assert!(text.contains("andx init --sync"), "got:\n{text}");
+}
+
+#[test]
+fn release_build_without_signing_is_a_config_error() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    sandbox.run(&work, &["init", "hello", "--no-install"]);
+
+    let output = sandbox.run(&work.join("hello"), &["build", "--release"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+
+    let text = stderr(&output);
+    assert!(text.contains("[signing]"), "got:\n{text}");
+}

@@ -153,17 +153,37 @@ impl Package {
     }
 }
 
-/// Packages required to build the project described by `manifest`.
+/// Packages required to build against `api` with `build_tools`.
+///
+/// This is the single place that decides the set — `andx build`, `andx doctor`
+/// and `andx sdk install` all go through it, so they can never disagree about
+/// which build-tools revision belongs to a given API level.
 ///
 /// `emulator` and system images are *not* included: they are heavy and only
 /// needed by `andx run` when no device is attached.
-pub fn build_packages(manifest: &AndxManifest) -> Vec<Package> {
-    let android = &manifest.android;
+pub fn build_packages_for(api: ApiLevel, build_tools: &str) -> Vec<Package> {
     vec![
-        Package::platform(android.compile_sdk()),
-        Package::build_tools(android.build_tools()),
+        Package::platform(api),
+        Package::build_tools(build_tools),
         Package::platform_tools(),
     ]
+}
+
+/// Packages required to build the project described by `manifest`.
+pub fn build_packages(manifest: &AndxManifest) -> Vec<Package> {
+    let android = &manifest.android;
+    build_packages_for(android.compile_sdk(), &android.build_tools())
+}
+
+/// Packages `andx sdk install <api>` installs.
+///
+/// The build-tools revision comes from `defaults::BUILD_TOOLS` (the revision
+/// AGP picks itself), *not* from `api`'s major version: AGP 9.5.3 uses 36.0.0
+/// even when compiling against API 37, so deriving `37.0.0` from the level
+/// installed a package no build would ever use and then let AGP download its
+/// own default on top of it.
+pub fn packages_for_level(api: ApiLevel) -> Vec<Package> {
+    build_packages_for(api, crate::config::model::defaults::BUILD_TOOLS)
 }
 
 /// Test helper for constructing an API level.
@@ -251,6 +271,51 @@ mod tests {
         assert!(names.contains(&"build-tools;36.0.0".to_string()));
         assert!(names.contains(&"platform-tools".to_string()));
         assert!(!names.iter().any(|n| n.starts_with("emulator")));
+    }
+
+    /// Regression: `andx sdk install 37.2` used to derive `build-tools;37.0.0`
+    /// from the API level while `andx build` wanted `36.0.0`, so AGP downloaded
+    /// its own default over the pre-installed package.
+    #[test]
+    fn sdk_install_agrees_with_what_a_build_installs() {
+        let manifest: AndxManifest =
+            toml::from_str("[project]\nname = \"hello\"\n").expect("parse");
+        let build: Vec<String> = build_packages(&manifest)
+            .iter()
+            .map(Package::legacy_name)
+            .collect();
+        let install: Vec<String> = packages_for_level(manifest.android.compile_sdk())
+            .iter()
+            .map(Package::legacy_name)
+            .collect();
+
+        assert_eq!(install, build);
+        assert!(install.contains(&"build-tools;36.0.0".to_string()));
+        assert!(!install.contains(&"build-tools;37.0.0".to_string()));
+    }
+
+    #[test]
+    fn sdk_install_keeps_the_requested_api_level() {
+        let names: Vec<String> = packages_for_level(ApiLevel::new(34, None))
+            .iter()
+            .map(Package::legacy_name)
+            .collect();
+
+        assert!(names.contains(&"platforms;android-34".to_string()));
+        assert!(names.contains(&"build-tools;36.0.0".to_string()));
+    }
+
+    #[test]
+    fn an_explicit_build_tools_override_wins() {
+        let manifest: AndxManifest =
+            toml::from_str("[project]\nname = \"hello\"\n[android]\nbuild_tools = \"37.0.0\"\n")
+                .expect("parse");
+        let names: Vec<String> = build_packages(&manifest)
+            .iter()
+            .map(Package::legacy_name)
+            .collect();
+
+        assert!(names.contains(&"build-tools;37.0.0".to_string()));
     }
 
     #[test]

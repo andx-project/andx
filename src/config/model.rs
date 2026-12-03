@@ -214,7 +214,8 @@ pub struct AndroidSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compile_sdk: Option<ApiLevel>,
 
-    /// Build-tools version; defaults to a value derived from `compile_sdk`.
+    /// Build-tools version; defaults to the revision AGP selects itself
+    /// (`defaults::BUILD_TOOLS`), not one derived from `compile_sdk`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_tools: Option<String>,
 }

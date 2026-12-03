@@ -124,11 +124,15 @@ fn install(ui: &Ui, opts: &GlobalOptions, api: &str) -> Result<()> {
         }
     };
 
-    let packages = vec![
-        Package::platform(level),
-        Package::build_tools(format!("{}.0.0", level.major())),
-        Package::platform_tools(),
-    ];
+    let packages = android_sdk::package::packages_for_level(level);
+    ui.info(format!(
+        "installing {}",
+        packages
+            .iter()
+            .map(Package::display_name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
 
     let java = sdk_jdk(&home)?;
     let installed =
