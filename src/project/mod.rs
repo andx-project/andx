@@ -14,6 +14,9 @@ use crate::config::AndxManifest;
 use crate::config::model::defaults;
 use crate::error::{Error, Result};
 
+pub mod discover;
+pub mod import;
+
 /// Files this module generates, relative to the project root.
 pub const GENERATED_FILES: &[&str] = &[
     "settings.gradle.kts",

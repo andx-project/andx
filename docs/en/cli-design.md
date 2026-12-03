@@ -13,8 +13,8 @@
 
 ```text
 andx
-├── init [name]        Create a new project (import when the current dir holds a complete project)
-│   └── --sync         Regenerate Gradle files from andx.toml (provided in Phase 1)
+├── init [name]        Create a new project; `init .` imports an existing Android project
+│   └── --sync         Regenerate Gradle files from andx.toml (managed projects only)
 ├── build              Build the debug APK
 │   └── --release      Build release
 ├── run                Build + install + launch (default: debug)

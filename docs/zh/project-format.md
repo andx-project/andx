@@ -144,10 +144,68 @@ hello/
 2. 项目内可控的版本（AGP/Kotlin/Compose BOM/SDK）全部收敛在 andx.toml + version catalog 中，`andx.toml` + `libs.versions.toml` 共同构成事实上的版本锁定。
 3. 真正未锁的是传递依赖快照（`~/.gradle/caches/modules-2`）。但 Gradle 的 dependency verification 与 `gradle dependencies --write-locks` 是官方能力，Phase 3 评估用 **Gradle 官方机制**（dependency verification metadata）实现，而不是自造 `andx.lock` 格式。
 
-## 6. 已有项目导入（Phase 2 预留）
+## 6. 已有项目导入（`andx init .`）
 
-- `andx init .`：检测已有 Gradle Android 项目，生成/补齐 andx.toml（从 settings/version catalog 逆向解析版本），不覆盖任何用户文件。
-- 版本不一致时仅警告，由用户决定是否同步。
+导入是**增量**操作：andx 只写一个文件 `andx.toml`，不修改其他任何东西。与生成的项目不同，导入后 **Gradle 文件仍是事实源**。
+
+```toml
+andx_version = "0.2.0"
+
+# 导入的项目：你的 Gradle 文件是事实源。
+[project]
+name = "existing_app"
+app_id = "com.example.existing"
+mode = "imported"
+application_module = "app"
+```
+
+### 两种项目模式
+
+| | `managed`（默认） | `imported` |
+|---|---|---|
+| 事实源 | `andx.toml` | 项目自身的 Gradle 文件 |
+| 由谁创建 | `andx init <name>` | `andx init .` |
+| `andx.toml` 里的版本键 | 有（AGP/Gradle/SDK/JDK） | **无**——每次运行从 Gradle 读取 |
+| 漂移检测 | 三种（见 §4） | 永不执行 |
+| `andx init --sync` | 重写受管区域 | 拒绝：没有 andx 拥有的内容 |
+| release 签名 | `[signing]` → 生成 `signingConfigs` | 沿用你已有的 `signingConfig`；andx 仍然验签 |
+
+managed 项目的 `mode` 不写进文件，因此既有 manifest 不受影响。
+
+### 为什么不把版本抄进 manifest
+
+把 `compileSdk`/AGP 抄进 `andx.toml` 就会制造第二个事实源：用户第一次修改 Gradle 后它就开始悄悄过期。andx 改为每次构建重新读取，因此**改 Gradle 永远不需要 `--sync`**。
+
+### andx 读取什么
+
+| 内容 | 来源 |
+|---|---|
+| 项目名 | `rootProject.name`，缺失时用目录名 |
+| application 模块 | 唯一应用 `com.android.application` 的模块（按 id，或经 version catalog 别名） |
+| applicationId | `applicationId`，回退 `namespace` |
+| compile/min/target SDK | 模块 `android {}` 块（含 `compileSdkMinor`） |
+| AGP | catalog 的 `versions.agp`，或 `id("com.android.application") version "x"` |
+| Gradle | `gradle/wrapper/gradle-wrapper.properties` 的 `distributionUrl` |
+| Kotlin | `versions.kotlin`（若声明） |
+
+### 支持的子集（以及明确拒绝的情况）
+
+支持：Kotlin DSL、单个 application 模块（目录名任意）、额外的 library 模块、version catalog、静态声明的版本。
+
+以下情况**报错并指出文件**，绝不猜测：
+
+- Groovy DSL（`build.gradle`）；
+- 存在多个 `com.android.application` 模块；
+- 没有任何 application 模块；
+- 必需的版本读不到：`andx build` 停下并说明缺哪个值、该在哪声明。
+
+`[jdk]` 仍由 andx 决定（用哪个 JDK 跑 Gradle）；`[android] build_tools` 保持默认。其余一切以 Gradle 为准。
+
+### 边界
+
+- 没有 `--force`、不覆盖：项目已有 `andx.toml` 时导入直接失败。
+- 导入不运行 Gradle、不下载任何东西、不生成 wrapper。
+- 把 imported 转换为 managed 故意不做自动处理；需要显式命令（§4 的归属规则）。
 
 ## 7. 模板验证（Phase 1 第一步，风险 R1）
 

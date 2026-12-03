@@ -117,6 +117,145 @@ fn build_outside_a_project_exits_with_code_1() {
     );
 }
 
+/// A minimal existing Android project, as `andx init .` would meet it.
+fn existing_project(root: &Path) {
+    let write = |relative: &str, contents: &str| {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, contents).expect("write");
+    };
+
+    write(
+        "settings.gradle.kts",
+        "rootProject.name = \"existing-app\"\ninclude(\":app\")\n",
+    );
+    write(
+        "gradle/libs.versions.toml",
+        "[versions]\nagp = \"9.5.3\"\n\n[plugins]\nandroid-application = { id = \"com.android.application\", version.ref = \"agp\" }\n",
+    );
+    write(
+        "gradle/wrapper/gradle-wrapper.properties",
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.3-bin.zip\n",
+    );
+    write(
+        "app/build.gradle.kts",
+        "plugins {\n    alias(libs.plugins.android.application)\n}\n\n\
+         android {\n    namespace = \"com.example.existing\"\n    compileSdk = 36\n\n\
+         \x20   defaultConfig {\n        applicationId = \"com.example.existing\"\n        minSdk = 24\n    }\n}\n",
+    );
+    write("app/src/main/AndroidManifest.xml", "<manifest />\n");
+}
+
+/// Every file under `root`, with its bytes, for "nothing else changed" checks.
+fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let bytes = std::fs::read(&path).expect("read");
+                files.push((path, bytes));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn init_dot_imports_an_existing_project_without_touching_it() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.work().join("existing");
+    std::fs::create_dir_all(&project).expect("mkdir");
+    existing_project(&project);
+
+    let before = snapshot(&project);
+    let output = sandbox.run(&project, &["init", "."]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    // Exactly one file is added; every pre-existing file is byte-identical.
+    let after = snapshot(&project);
+    let added: Vec<&PathBuf> = after
+        .iter()
+        .map(|(path, _)| path)
+        .filter(|path| !before.iter().any(|(seen, _)| seen == *path))
+        .collect();
+    assert_eq!(added.len(), 1, "added: {added:?}");
+    assert!(added[0].ends_with("andx.toml"));
+    for (path, bytes) in &before {
+        let now = after
+            .iter()
+            .find(|(seen, _)| seen == path)
+            .unwrap_or_else(|| panic!("{} disappeared", path.display()));
+        assert_eq!(&now.1, bytes, "{} was modified", path.display());
+    }
+
+    let manifest = std::fs::read_to_string(project.join("andx.toml")).expect("read");
+    assert!(manifest.contains("mode = \"imported\""), "{manifest}");
+    assert!(
+        manifest.contains("application_module = \"app\""),
+        "{manifest}"
+    );
+
+    let text = stdout(&output);
+    assert!(text.contains("compileSdk 36"), "got:\n{text}");
+    assert!(text.contains("AGP 9.5.3"), "got:\n{text}");
+}
+
+#[test]
+fn init_dot_twice_is_refused() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.work().join("existing");
+    std::fs::create_dir_all(&project).expect("mkdir");
+    existing_project(&project);
+
+    sandbox.run(&project, &["init", "."]);
+    let output = sandbox.run(&project, &["init", "."]);
+
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    assert!(stderr(&output).contains("already exists"));
+}
+
+#[test]
+fn init_dot_outside_a_gradle_project_says_so() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["init", "."]);
+
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains("not an Android Gradle project"),
+        "got:\n{text}"
+    );
+    assert!(text.contains("andx init <name>"), "got:\n{text}");
+}
+
+#[test]
+fn an_imported_project_is_never_reported_as_drifted() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.work().join("existing");
+    std::fs::create_dir_all(&project).expect("mkdir");
+    existing_project(&project);
+    sandbox.run(&project, &["init", "."]);
+
+    // No managed markers exist in an imported project, so drift detection must
+    // stay out of the way; `--offline` stops the build before it downloads a
+    // toolchain, which keeps the assertion about drift the only thing under test.
+    let output = sandbox.run(&project, &["build", "--offline"]);
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        !text.contains("out of date"),
+        "imported projects have no managed regions:\n{text}"
+    );
+    assert!(
+        !text.contains("managed-begin"),
+        "no marker advice expected:\n{text}"
+    );
+}
+
 #[test]
 fn init_creates_a_complete_project_without_network() {
     let sandbox = Sandbox::new();

@@ -20,6 +20,11 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions, name: Option<String>, sync: bool) 
         return run_sync(ui, opts, &cwd);
     }
 
+    // `andx init .` imports an existing Android project instead of creating one.
+    if name.as_deref() == Some(".") {
+        return run_import(ui, &cwd);
+    }
+
     let raw_name = match name {
         Some(name) => name,
         None => derive_name_from(&cwd)?,
@@ -91,6 +96,42 @@ fn run_sync(ui: &Ui, _opts: &GlobalOptions, cwd: &Path) -> Result<()> {
         ui.info(format!("updated {}", path.display()));
     }
     ui.success(format!("{} file(s) updated", changed.len()));
+    Ok(())
+}
+
+/// `andx init .` — take over an existing Android project without touching it.
+///
+/// Only `andx.toml` is written; the Gradle files stay the source of truth
+/// (`docs/project-format.md` §6).
+fn run_import(ui: &Ui, cwd: &Path) -> Result<()> {
+    let plan = project::import::plan(cwd)?;
+    let path = project::import::write_manifest(cwd, &plan.manifest)?;
+    let detected = &plan.detected;
+
+    ui.success(format!("imported {} ({})", cwd.display(), path.display()));
+    ui.info(format!(
+        "application module: {}",
+        detected.application_module
+    ));
+    if let Some(app_id) = &detected.application_id {
+        ui.info(format!("app id: {app_id}"));
+    }
+    if let Some(compile) = detected.compile_sdk {
+        ui.info(format!("compileSdk {compile}"));
+    }
+    if let Some(agp) = &detected.agp {
+        ui.info(format!("AGP {agp}"));
+    }
+    if let Some(gradle) = &detected.gradle {
+        ui.info(format!("Gradle {gradle}"));
+    }
+
+    for warning in &plan.warnings {
+        ui.warn(warning);
+    }
+
+    ui.info("mode: imported (your Gradle files are not modified)");
+    ui.success("next step: andx build");
     Ok(())
 }
 

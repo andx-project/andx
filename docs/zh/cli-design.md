@@ -13,8 +13,8 @@
 
 ```text
 andx
-├── init [name]        创建新项目（当前目录存在完整项目时导入）
-│   └── --sync         按 andx.toml 重新生成 Gradle 文件（Phase 1 提供）
+├── init [name]        创建新项目；`init .` 导入当前目录已有的 Android 项目
+│   └── --sync         按 andx.toml 重新生成 Gradle 文件（managed 项目专用）
 ├── build              构建 debug APK
 │   └── --release      构建 release
 ├── run                构建 + 安装 + 启动（默认 debug）

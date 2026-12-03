@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已实现并发布 v0.1.2（含发布路径加固与同步边界收尾）
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 首项 `andx init .` 已实现（待发布为 v0.2.0）
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -100,7 +100,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 | 10 `andx run` | ✅ | **已在真实模拟器上端到端验证**：install → aapt 解析 launcher → am start，截图确认 "Hello, andx!" 渲染 |
 | 11 `andx emulator` | ✅ | **已实测**：create（自动装 system-image）、start（KVM、48s 引导完成、无显示时自动 `-no-window`） |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS 输出与 TARGET.md §6 一致 |
-| 12 测试 | ✅ | 228 个单元测试 + 20 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
+| 12 测试 | ✅ | 249 个单元测试 + 24 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
 | 13 容器 e2e | ✅ | podman 干净 Debian 容器内跑通完整路径（6m25s）：静态二进制 → doctor 可行动报错 → init → SDK 引导（cmdline-tools + platform 37.2 + build-tools）→ `BUILD SUCCESSFUL` → APK 12834668 字节。脚本支持 `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` 适配镜像站 |；**已纳入 CI**：`cold-e2e` 工作流在 push/每周定时/手动触发时，用无缓存挂载的干净 Debian 容器重跑 `doctor → init → build`（GitHub runner 无可用 KVM，`run` 步骤显式跳过并说明），2026-12-03 首次运行 5 分钟内通过
 | 14 发布管道 | ✅ | **已发布 v0.1.0 → v0.1.1 → v0.1.2**（最新 v0.1.2：x86_64 7,325,784 字节 / aarch64 7,046,840 字节 + `.sha256`，发布后 smoke 自动安装并走完签名 release 构建）。v0.1.0：GitHub Actions 构建 x86_64 + aarch64 静态 musl 二进制（7,297,608 / 6,970,960 字节）并附 `.sha256`；README 的 `curl \| sh` 一行命令实测安装成功，随后从零 `~/.andx` 冷启动 `andx init hello` + `andx build` 产出 12,834,668 字节 APK |
 
@@ -241,6 +241,46 @@ $ andx build            # 提示消失，循环关闭
 
 测试：228 单元 + 20 CLI（新增「删除受管文件后 build 报错」「删除标记后 build 报错」「sync 还原被删文件」「sync 还原标记并保留 dependencies」「sync 刷新 andx_version 且保留注释」等用例）。
 
+### v0.2.0 `andx init .` 导入已有项目（2026-12-03）
+
+Phase 2 的第一项：让 andx 接管**执行**，而不是接管项目文件。
+
+关键设计决定是引入 `mode`：`managed`（`andx init <name>` 生成，andx 拥有受管区域）与 `imported`（`andx init .` 导入，Gradle 仍是事实源）。导入只写一个文件，且**不把版本抄进 manifest**——否则用户第一次改 Gradle，manifest 就开始悄悄过期。构建时重新读取，因此改 Gradle 永远不需要 `--sync`。
+
+| 行为 | managed | imported |
+|---|---|---|
+| 漂移检测 | 三种（见 v0.1.2 节） | 不执行 |
+| `init --sync` | 重写受管区域 | 没有受管内容 |
+| release 签名提示 | 指向 `andx.toml` | 指向项目自己的 `signingConfig` |
+
+真实项目验证（`app` 模块改名为 `mobile`，删除原有 `andx.toml` 模拟已有项目）：
+
+```text
+$ andx init .
+✓ imported /tmp/…/hello (…/andx.toml)
+application module: mobile
+app id: com.example.hello
+compileSdk 37.2
+AGP 9.5.3
+Gradle 9.9.3
+mode: imported (your Gradle files are not modified)
+✓ next step: andx build
+
+$ andx build
+BUILD SUCCESSFUL in 15m 52s
+✓ built …/mobile/build/outputs/apk/debug/mobile-debug.apk
+```
+
+这轮实测暴露了两个自身缺陷，都已修复：
+
+| 缺陷 | 现象 | 修复 |
+|---|---|---|
+| 单行 DSL 块读不到 | `android { compileSdk = 36 }` 写在一行时探测失败 | `assignment()` 改为全文按整词搜索键 + `=`，不再要求键在行首 |
+| `versionCode` 被当成插件版本 | `plugin_version()` 用 `find("version")` 命中 `versionCode`，会把 AGP 读成 `Code` | 只接受 `version "x"` / `version("x")`，其余一律跳过 |
+| APK 路径写死 `app` | AGP 按**模块名**命名产物，`mobile` 模块产出 `mobile-debug.apk` | `debug_apk()/release_apk()` 按模块派生（`lib:core` → `lib/core/…/core-debug.apk`） |
+
+另发现一个与 Phase 2 后续命令相关的真实风险：删除 `toolchains/gradle/<v>` 时若该版本 Gradle daemon 仍在运行，daemon 持有已删分发的 classpath，下一次构建会报 `NoSuchFileException`。已记入下方 Phase 2 清单，`cache clean`/`sdk uninstall` 必须先停 daemon。
+
 ### MVP 验收标准（干净 Linux 机器，无需 Android Studio）
 
 ```bash
@@ -259,7 +299,8 @@ andx run           # 安装并启动
 - ✅ 已在 Phase 1 交付：`andx sdk update`、`andx jdk uninstall`、镜像主机替换与回退（含 `strict_mirror`）、SOCKS5 代理解析
 - ⬜ `andx sdk uninstall`（删除指定 platform / build-tools）
 - ⬜ `andx cache clean`（清空 `cache/`、`downloads/`、`tmp/`，保留工具链）
-- ⬜ `andx init .` 导入已有项目（逆向生成 andx.toml）
+  - ⚠️ 已知风险（本轮实测发现）：删除 `toolchains/gradle/<v>` 时若该版本的 Gradle **daemon 仍在运行**，后续构建会因 daemon 持有已删除分发的 classpath 而报 `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`。删除类命令必须先停掉对应 daemon（`gradle --stop`）或拒绝删除正在使用的工具链。
+- ✅ `andx init .` 导入已有项目（生成 6 行 `andx.toml`，Gradle 仍是事实源；本轮交付）
 - ⬜ wrapper dists 预置（避免 `./gradlew` 重复下载）
 - ⬜ `--json` 结构化输出（错误与查询类命令）
 - ⬜ 兼容矩阵在线元数据（替代 Phase 1 硬编码，评审结论 16）

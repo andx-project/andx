@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.2, including the release-path hardening and the sync boundary closure
+> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's first item `andx init .` is implemented (v0.2.0 pending)
 > Related docs: all docs/
 
 ## 1. Phase Overview
@@ -100,7 +100,7 @@ Dependencies (parallelism allowed): steps 2-5 are mutually independent and can r
 | 10 `andx run` | ✅ | **verified end-to-end on a real emulator**: install → aapt launcher resolution → am start, screenshot confirms "Hello, andx!" renders |
 | 11 `andx emulator` | ✅ | **measured**: create (auto-installs the system image), start (KVM, booted in 48 s, automatic `-no-window` when headless) |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS output matches TARGET.md §6 |
-| 12 tests | ✅ | 228 unit tests + 20 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
+| 12 tests | ✅ | 249 unit tests + 24 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
 | 13 container e2e | ✅ | full path executed in a clean Debian container on podman (6m25s): static binary → actionable doctor failure → init → SDK bootstrap (cmdline-tools + platform 37.2 + build-tools) → `BUILD SUCCESSFUL` → 12,834,668-byte APK. The script supports `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` for registry mirrors |; **now part of CI**: the `cold-e2e` workflow re-runs `doctor → init → build` in a cache-free Debian container on every relevant push, weekly, and on demand (GitHub runners have no usable KVM, so the `run` step is skipped explicitly); first run passed in 2026-12-03 in under five minutes
 | 14 release pipeline | ✅ | **v0.1.0 → v0.1.1 → v0.1.2 published** (v0.1.2: x86_64 7,325,784 bytes / aarch64 7,046,840 bytes with `.sha256`; a smoke run installs it after each release and walks the signed release build). v0.1.0: GitHub Actions builds x86_64 and aarch64 static musl binaries (7,297,608 / 6,970,960 bytes) with `.sha256` sidecars; the README one-liner installed it for real, then a cold `andx init hello` + `andx build` in a fresh `~/.andx` produced a 12,834,668-byte APK |
 
@@ -241,6 +241,46 @@ The `andx.toml` diff is that one line; `# my own note` is kept verbatim.
 
 Tests: 228 unit + 20 CLI (new cases for "build fails on a deleted managed file", "build fails on deleted markers", "sync restores a deleted file", "sync restores markers and keeps dependencies", and "sync refreshes andx_version and keeps comments").
 
+### v0.2.0 `andx init .` project import (2026-12-03)
+
+Phase 2 starts here: andx takes over *execution*, not the project's files.
+
+The key decision is a new `mode`: `managed` (`andx init <name>` generates the project, andx owns the managed regions) versus `imported` (`andx init .` imports it, Gradle stays the source of truth). Import writes exactly one file and deliberately does **not** copy versions into the manifest — doing so would create a second source of truth that goes stale the first time the user edits Gradle. Versions are re-read on every build, so editing Gradle never requires `--sync`.
+
+| Behaviour | managed | imported |
+|---|---|---|
+| drift detection | three kinds (see the v0.1.2 section) | never runs |
+| `init --sync` | rewrites managed regions | nothing is managed |
+| release signing advice | points at `andx.toml` | points at the project's own `signingConfig` |
+
+Verified on a real project (module `app` renamed to `mobile`, original `andx.toml` deleted to look pre-existing):
+
+```text
+$ andx init .
+✓ imported /tmp/…/hello (…/andx.toml)
+application module: mobile
+app id: com.example.hello
+compileSdk 37.2
+AGP 9.5.3
+Gradle 9.9.3
+mode: imported (your Gradle files are not modified)
+✓ next step: andx build
+
+$ andx build
+BUILD SUCCESSFUL in 15m 52s
+✓ built …/mobile/build/outputs/apk/debug/mobile-debug.apk
+```
+
+The real run exposed three defects in the new code, all fixed:
+
+| Defect | Symptom | Fix |
+|---|---|---|
+| one-line DSL blocks unreadable | `android { compileSdk = 36 }` on a single line was not detected | `assignment()` now searches the whole text for a whole-word key followed by `=`, instead of requiring the key at line start |
+| `versionCode` read as the plugin version | `plugin_version()` used `find("version")` and matched `versionCode`, reporting AGP as `Code` | only `version "x"` / `version("x")` are accepted |
+| APK path hard-coded to `app` | AGP names the artifact after the **module**, so a `mobile` module produces `mobile-debug.apk` | `debug_apk()` / `release_apk()` derive from the module (`lib:core` → `lib/core/…/core-debug.apk`) |
+
+A real hazard for the rest of Phase 2 also surfaced: deleting `toolchains/gradle/<v>` while that version's Gradle daemon is still alive leaves the daemon holding a classpath into the deleted distribution, and the next build fails with `NoSuchFileException`. It is recorded in the Phase 2 list below: `cache clean` / `sdk uninstall` must stop the daemon first.
+
 ### MVP Acceptance (clean Linux machine, no Android Studio)
 
 ```bash
@@ -259,7 +299,8 @@ Status check (2026-12-03) so nothing gets rebuilt twice:
 - ✅ Already delivered in Phase 1: `andx sdk update`, `andx jdk uninstall`, mirror host rewriting with fallback (including `strict_mirror`), SOCKS5 proxy parsing
 - ⬜ `andx sdk uninstall` (remove a specific platform / build-tools)
 - ⬜ `andx cache clean` (clear `cache/`, `downloads/`, `tmp/` but keep toolchains)
-- ⬜ `andx init .` project import (reverse-generate andx.toml)
+  - ⚠️ Known risk (found by real-run testing this round): deleting `toolchains/gradle/<v>` while that version's Gradle **daemon is still running** breaks the next build with `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`, because the daemon still holds the classpath of the deleted distribution. Removal commands must stop the daemon first (`gradle --stop`) or refuse to delete a toolchain in use.
+- ✅ `andx init .` imports an existing project (writes a 6-line `andx.toml`; Gradle stays the source of truth; delivered in this round)
 - ⬜ wrapper dists pre-seeding (avoid duplicate `./gradlew` downloads)
 - ⬜ `--json` structured output (errors and query commands)
 - ⬜ online compatibility-matrix metadata (replacing the Phase 1 hardcoding, review conclusion 16)
