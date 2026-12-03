@@ -86,6 +86,8 @@ maven = "https://mirror.example.com/maven/google"
 ```
 
 - Mapping rule: Downloader does **host replacement** for `jdk`/`gradle` (host/prefix replaced with the mirror address, path preserved), keeping checksum semantics intact.
+- **Flattened layouts** are supported too: public redistributors (Tencent Cloud, Huawei Cloud, …) serve `<base>/<file>` without the `/distributions/` segment, so andx appends a flattened candidate after the host-swap form. `[mirror] gradle = "https://mirrors.cloud.tencent.com/gradle"` therefore works directly; with `strict_mirror = true` only mirror forms are accepted.
+- When a mirror is unusable and andx falls back to the official host, it prints `mirror <url> unusable (<reason>); using the official host`, so a configured-but-ineffective mirror is never silent.
 - The Maven mirror is special: it applies to the **generated project's** `pluginManagement`/`dependencyResolutionManagement` repository list. When selecting a mirror, andx checks that it covers Google Maven, Maven Central, and the Gradle Plugin Portal together (the generated `pluginManagement` includes `gradlePluginPortal()`); incomplete coverage produces a warning explaining the consequence (plugin resolution still hits official sources and may be blocked by the network).
 - Automatic fallback to official sources when the mirror is unreachable (unless `strict_mirror = true`).
 
