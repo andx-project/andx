@@ -54,6 +54,12 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
   - cmdline-tools：`cmdline-tools/latest/bin/sdkmanager` 存在且可执行
 - rename 前对文件做 `fsync`（数据落盘后再切目录），防止断电导致目录结构不一致。
 
+## 5.1 构建产物校验
+
+- `andx build --release` 在报告成功前调用 build-tools 的 `apksigner verify` 校验产物签名。文件名不作为证据：未签名文件即使叫 `app-release.apk` 也会被拒绝。
+- 本次构建新写出的 `*-unsigned.apk` 直接判失败，避免上一次的已签名产物掩盖本次未签名构建。
+- 校验工具来自已安装的 build-tools（与 AGP 使用的版本一致），不联网、不下载额外组件。
+
 ## 6. 权限与文件属性
 
 - 解压后显式设置可执行位（`bin/java`、`bin/gradle`、`sdkmanager`、`adb` 等）；zip 常丢失 exec 位。

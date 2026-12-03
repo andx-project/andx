@@ -22,20 +22,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # A release trigger must test the tag that was just published, not whatever
+      # `releases/latest` happens to point at (older maintenance branches and
+      # prereleases otherwise pass while remaining untested).
+      - name: Resolve the version under test
+        run: |
+          set -euo pipefail
+          version="${{ github.event.release.tag_name }}"
+          version="${version#v}"
+          if [ -z "$version" ]; then
+            version=latest
+          fi
+          echo "ANDX_VERSION=$version" >> "$GITHUB_ENV"
+          echo "testing andx $version"
+
       - name: Install andx from the published release
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/andx-project/andx/main/scripts/install.sh | sh
+          curl -fsSL "https://raw.githubusercontent.com/andx-project/andx/${GITHUB_REF_NAME:-main}/scripts/install.sh" | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: The installed binary must be static
+      - name: The installed binary must be static and the requested version
         run: |
           set -euo pipefail
           binary="$HOME/.local/bin/andx"
           file "$binary"
-          "$binary" --version
+          installed=$("$binary" --version | awk '{print $2}')
+          echo "installed: $installed (requested: $ANDX_VERSION)"
           if file "$binary" | grep -q "dynamically linked"; then
             echo "the installer handed us a dynamically linked binary" >&2
+            exit 1
+          fi
+          if [ "$ANDX_VERSION" != "latest" ] && [ "$installed" != "$ANDX_VERSION" ]; then
+            echo "the installer fetched $installed instead of $ANDX_VERSION" >&2
             exit 1
           fi
 

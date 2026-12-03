@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已实现并发布 v0.1.0；发布路径于 v0.1.1 加固（2026-12-03）
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已实现并发布 v0.1.0；发布路径加固位于主线（待发布为 v0.1.1）
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -100,7 +100,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 | 10 `andx run` | ✅ | **已在真实模拟器上端到端验证**：install → aapt 解析 launcher → am start，截图确认 "Hello, andx!" 渲染 |
 | 11 `andx emulator` | ✅ | **已实测**：create（自动装 system-image）、start（KVM、48s 引导完成、无显示时自动 `-no-window`） |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS 输出与 TARGET.md §6 一致 |
-| 12 测试 | ✅ | 205 个单元测试 + 16 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
+| 12 测试 | ✅ | 215 个单元测试 + 16 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
 | 13 容器 e2e | ✅ | podman 干净 Debian 容器内跑通完整路径（6m25s）：静态二进制 → doctor 可行动报错 → init → SDK 引导（cmdline-tools + platform 37.2 + build-tools）→ `BUILD SUCCESSFUL` → APK 12834668 字节。脚本支持 `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` 适配镜像站 |
 | 14 发布管道 | ✅ | **已实际发布 v0.1.0**：GitHub Actions 构建 x86_64 + aarch64 静态 musl 二进制（7,297,608 / 6,970,960 字节）并附 `.sha256`；README 的 `curl \| sh` 一行命令实测安装成功，随后从零 `~/.andx` 冷启动 `andx init hello` + `andx build` 产出 12,834,668 字节 APK |
 
@@ -152,7 +152,7 @@ v0.1.0 发布后首次用真实 keystore 跑 `andx build --release`，暴露了�
 | 缺陷 | 现象 | 修复 |
 |---|---|---|
 | 受管区域漂移未检测 | `andx init` 之后才加 `[signing]`，`app/build.gradle.kts` 里根本没有 `signingConfigs`，`andx build` 照常构建 | `project::managed_drift()` 只读比对受管区域与 `andx.toml`；`andx build` 发现漂移即报错并提示 `andx init --sync`（project-format.md §4 的既定要求，此前未实现） |
-| 未签名 APK 被视为成功 | `locate_apk` 扫到 `app-release-unsigned.apk` 就返回，`--release` 打印 `✓ built ...-unsigned.apk` 且退出码 0 | release 构建跳过 `-unsigned.apk`，只找到未签名产物时报 `BuildError` 并说明原因 |
+| 未签名 APK 被视为成功 | 旧逻辑按文件名判断签名，未签名产物可被当作成功；验收时更复现出「未签名字节放在 `app-release.apk`，构建仍返回退出码 0」 | release 构建改为**用 build-tools 的 `apksigner verify` 真实验签**：文件名只用于定位，通过验签才返回；本次构建新写出的 `-unsigned.apk` 直接判失败 |
 | keystore 路径按 `app/` 解析 | 按文档把 `store_file` 写成相对项目根的路径，构建失败：`Keystore file '.../app/release.keystore' not found` | 生成的 `signingConfig` 改用 `rootProject.file(...)`，锚定项目根 |
 
 另有一处**偶发的 CI 失败**（约 5% 概率）被压测定位：`jdk::install` 的测试与 CI 上都会出现 `Text file busy (os error 26)`。原因是 `execve` 在目标文件仍被某个进程以写方式打开时返回 ETXTBSY——多线程测试里 fork 与写文件交错，真实场景则是两个 andx 进程共享 `~/.andx` 时一个在解压、一个在执行。进程层现在对 ETXTBSY 做最多 8 次指数退避重试，压测 60 轮 0 失败。
@@ -180,9 +180,15 @@ Verified using v2 scheme (APK Signature Scheme v2): true
 Signer #1 certificate DN: CN=andx Test, O=andx, C=CN
 ```
 
-测试：205 单元 + 16 CLI（新增漂移检测、未签名产物拒绝、keystore/密码缺失、`sdk install` 与 `build` 包集一致性等用例）。
+测试：215 单元 + 16 CLI（新增漂移检测、未签名产物拒绝、keystore/密码缺失、`sdk install` 与 `build` 包集一致性等用例）。
 
-**已知残留**：受管区域的 `managed-begin/end` 标记若被人工删除，`andx` 既无法比对也无法修复（`sync` 对无标记文件是 no-op）；该场景尚未处理。
+补充说明（同轮验收后追加）：
+
+- 校验方式由「看文件名」升级为「`apksigner verify` 权威判定」。同时按构建开始时间区分本次产物，避免上一次的已签名 APK 掩盖本次的未签名构建。
+- 验收复现记录：把未签名字节放到 `app-release.apk`（Gradle 判定 up-to-date 时不会被覆盖），旧逻辑返回退出码 0，而 `apksigner` 对该文件报 `DOES NOT VERIFY`；修复后同一场景退出码 3 并给出原因。
+- `andx emulator create/start` 两条直接 `spawn` 路径也接入了 ETXTBSY 重试。
+
+**已知残留**：受管区域的 `managed-begin/end` 标记若被人工删除，`andx` 既无法比对也无法修复（`sync` 对无标记文件是 no-op）；被删除的受管文件（如 `gradle.properties`）不会被漂移检测报出。
 
 ### MVP 验收标准（干净 Linux 机器，无需 Android Studio）
 

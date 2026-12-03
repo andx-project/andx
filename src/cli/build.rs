@@ -1,7 +1,9 @@
 //! `andx build` — ensure the toolchain, then hand the build to Gradle.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
+use crate::android_sdk::adb;
 use crate::cache::AndxHome;
 use crate::cli::GlobalOptions;
 use crate::config::{self, AndxManifest};
@@ -15,6 +17,14 @@ use crate::ui::Ui;
 pub const DEBUG_APK: &str = "app/build/outputs/apk/debug/app-debug.apk";
 /// Conventional release APK path.
 pub const RELEASE_APK: &str = "app/build/outputs/apk/release/app-release.apk";
+/// Directory AGP writes release artifacts to.
+const RELEASE_DIR: &str = "app/build/outputs/apk/release";
+/// Directory AGP writes debug artifacts to.
+const DEBUG_DIR: &str = "app/build/outputs/apk/debug";
+
+/// Tolerance for coarse filesystem timestamp granularity when deciding whether
+/// an artifact was written by the build that just ran.
+const FRESHNESS_SLACK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Result of a successful build, reused by `andx run`.
 pub struct Built {
@@ -77,6 +87,7 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
         "assembleDebug"
     };
     let args = vec![task.to_string(), "--console=plain".to_string()];
+    let started = SystemTime::now();
     gradle::invoke(
         &gradle_bin,
         &cwd,
@@ -85,7 +96,21 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
         options.offline,
     )?;
 
-    let apk = locate_apk(&cwd, release)?;
+    let apk = if release {
+        let apksigner = adb::apksigner_binary(environment.sdk.root.path()).ok_or_else(|| {
+            Error::environment("apksigner is not available")
+                .why("no build-tools installation contains apksigner")
+                .fixable("installs build-tools")
+                .hint(format!(
+                    "andx sdk install {}",
+                    manifest.android.compile_sdk()
+                ))
+        })?;
+        locate_release_apk(&cwd, started, &Apksigner { path: apksigner })?
+    } else {
+        locate_debug_apk(&cwd)?
+    };
+
     Ok(Built { environment, apk })
 }
 
@@ -164,48 +189,17 @@ where
     Ok(())
 }
 
-/// Returns the APK path, verifying it exists and — for release — is signed.
-pub fn locate_apk(project_dir: &Path, release: bool) -> Result<PathBuf> {
-    let relative = if release { RELEASE_APK } else { DEBUG_APK };
-    let path = project_dir.join(relative);
-
+/// Returns the debug APK path, verifying it exists.
+///
+/// Debug signing is automatic, so the filename is all andx needs here.
+pub fn locate_debug_apk(project_dir: &Path) -> Result<PathBuf> {
+    let path = project_dir.join(DEBUG_APK);
     if path.is_file() {
         return Ok(path);
     }
 
-    // AGP may append architecture/version qualifiers; fall back to a scan.
-    let dir = project_dir.join(if release {
-        "app/build/outputs/apk/release"
-    } else {
-        "app/build/outputs/apk/debug"
-    });
-
-    let mut unsigned = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        let mut found: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|ext| ext == "apk"))
-            .collect();
-        found.sort();
-
-        for apk in found {
-            if release && is_unsigned(&apk) {
-                unsigned.push(apk);
-            } else {
-                return Ok(apk);
-            }
-        }
-    }
-
-    if let Some(apk) = unsigned.first() {
-        return Err(Error::build("Gradle produced an unsigned release APK")
-            .why(format!(
-                "{} exists, but the build applied no signing configuration",
-                apk.display()
-            ))
-            .fixable("regenerates the signing block from andx.toml")
-            .hint("andx init --sync"));
+    if let Some(apk) = scan_apks(project_dir, DEBUG_DIR, false).first() {
+        return Ok(apk.clone());
     }
 
     Err(
@@ -213,6 +207,137 @@ pub fn locate_apk(project_dir: &Path, release: bool) -> Result<PathBuf> {
             .why(format!("{} does not exist", path.display()))
             .hint("run again with --verbose to see the Gradle output"),
     )
+}
+
+/// Returns a release APK whose signature `check` confirms.
+///
+/// `started` is when Gradle was invoked: an `-unsigned.apk` newer than that was
+/// written by *this* build, which means signing was not applied no matter what
+/// else is lying around in the output directory.
+pub fn locate_release_apk(
+    project_dir: &Path,
+    started: SystemTime,
+    check: &dyn ApkSignature,
+) -> Result<PathBuf> {
+    let candidates = scan_apks(project_dir, RELEASE_DIR, true);
+
+    if candidates.is_empty() {
+        return Err(
+            Error::build("Gradle reported success but no APK was produced")
+                .why(format!(
+                    "{} contains no .apk file",
+                    project_dir.join(RELEASE_DIR).display()
+                ))
+                .hint("run again with --verbose to see the Gradle output"),
+        );
+    }
+
+    if let Some(unsigned) = candidates
+        .iter()
+        .find(|apk| is_unsigned(apk) && is_fresh(apk, started))
+    {
+        return Err(Error::build("Gradle produced an unsigned release APK")
+            .why(format!(
+                "{} was written by this build, but no signing configuration was applied",
+                unsigned.display()
+            ))
+            .fixable("regenerates the signing block from andx.toml")
+            .hint("andx init --sync"));
+    }
+
+    let mut failures: Vec<(PathBuf, Error)> = Vec::new();
+    for candidate in candidates.iter().filter(|apk| !is_unsigned(apk)) {
+        match check.verify(candidate) {
+            Ok(()) => return Ok(candidate.clone()),
+            Err(err) => failures.push((candidate.clone(), err)),
+        }
+    }
+
+    let (first_path, first_error) = match failures.first() {
+        Some((path, err)) => (
+            path.display().to_string(),
+            err.why_text().unwrap_or("").to_string(),
+        ),
+        None => (
+            project_dir.join(RELEASE_APK).display().to_string(),
+            "only unsigned artifacts were found".to_string(),
+        ),
+    };
+
+    Err(Error::build("no APK passed signature verification")
+        .why(format!("{first_path}: {first_error}"))
+        .fixable("rebuilds and re-checks the signature")
+        .hint("check [signing] in andx.toml, run `andx init --sync`, then `andx build --release`"))
+}
+
+/// Proves that an APK carries a valid signature.
+pub trait ApkSignature {
+    fn verify(&self, apk: &Path) -> Result<()>;
+}
+
+/// `apksigner` from build-tools: the only authority `andx build --release` trusts.
+pub struct Apksigner {
+    pub path: PathBuf,
+}
+
+impl ApkSignature for Apksigner {
+    fn verify(&self, apk: &Path) -> Result<()> {
+        let spec = crate::process::CommandSpec::new(&self.path)
+            .arg("verify")
+            .arg(apk);
+        let output = crate::process::run_capture(&spec)?;
+
+        if output.succeeded() {
+            return Ok(());
+        }
+
+        let combined = output.combined();
+        let detail: Vec<&str> = combined
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("WARNING"))
+            .collect();
+
+        Err(Error::build(format!("{} is not signed", apk.display()))
+            .why(detail.join("\n"))
+            .hint("andx build --release needs a working [signing] configuration"))
+    }
+}
+
+/// APK files in a build output directory; the conventional name comes first.
+fn scan_apks(project_dir: &Path, relative_dir: &str, release: bool) -> Vec<PathBuf> {
+    let dir = project_dir.join(relative_dir);
+    let mut apks: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "apk"))
+                .collect()
+        })
+        .unwrap_or_default();
+    apks.sort();
+
+    if release {
+        // Prefer `<dir>/app-release.apk` over qualifier-suffixed siblings.
+        apks.sort_by_key(|apk| {
+            let name = apk.file_name().unwrap_or_default().to_string_lossy();
+            (name != "app-release.apk", name.to_string())
+        });
+    }
+
+    apks
+}
+
+/// True when the file was written at or after `started`.
+fn is_fresh(apk: &Path, started: SystemTime) -> bool {
+    apk.metadata()
+        .and_then(|meta| meta.modified())
+        .map(|modified| {
+            let threshold = started.checked_sub(FRESHNESS_SLACK).unwrap_or(started);
+            modified.duration_since(threshold).is_ok()
+        })
+        .unwrap_or(true)
 }
 
 /// True for AGP's `*-unsigned.apk` outputs.
@@ -225,62 +350,186 @@ fn is_unsigned(apk: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
-    #[test]
-    fn locate_apk_finds_the_conventional_path() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let apk = dir.path().join(DEBUG_APK);
-        std::fs::create_dir_all(apk.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&apk, b"apk").expect("write");
+    /// Test double: names are treated as signed only when listed in `signed`.
+    struct FakeCheck {
+        signed: Vec<String>,
+    }
 
-        let found = locate_apk(dir.path(), false).expect("locate");
-        assert_eq!(found, apk);
+    impl FakeCheck {
+        fn new(signed: &[&str]) -> Self {
+            Self {
+                signed: signed.iter().map(|name| name.to_string()).collect(),
+            }
+        }
+    }
+
+    impl ApkSignature for FakeCheck {
+        fn verify(&self, apk: &Path) -> Result<()> {
+            let name = apk
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            if self.signed.contains(&name) {
+                Ok(())
+            } else {
+                Err(Error::build(format!("{name} is not signed")).why("DOES NOT VERIFY"))
+            }
+        }
+    }
+
+    fn write_apk(project: &Path, relative: &str) -> PathBuf {
+        let path = project.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, b"apk").expect("write");
+        path
     }
 
     #[test]
-    fn locate_apk_falls_back_to_any_apk_in_the_output_dir() {
+    fn debug_apk_prefers_the_conventional_path() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let other = dir
-            .path()
-            .join("app/build/outputs/apk/release/app-release-abi-arm64-v8a.apk");
-        std::fs::create_dir_all(other.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&other, b"apk").expect("write");
-
-        let found = locate_apk(dir.path(), true).expect("locate");
-        assert_eq!(found, other);
-    }
-
-    #[test]
-    fn release_never_returns_an_unsigned_apk() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let unsigned = dir
-            .path()
-            .join("app/build/outputs/apk/release/app-release-unsigned.apk");
-        std::fs::create_dir_all(unsigned.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&unsigned, b"apk").expect("write");
-
-        let err = locate_apk(dir.path(), true).unwrap_err();
-        assert_eq!(err.kind(), crate::error::ErrorKind::Build);
-        assert!(err.summary().contains("unsigned"));
+        let apk = write_apk(dir.path(), DEBUG_APK);
+        assert_eq!(locate_debug_apk(dir.path()).expect("locate"), apk);
     }
 
     #[test]
     fn debug_builds_still_accept_any_apk_name() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let apk = dir
-            .path()
-            .join("app/build/outputs/apk/debug/app-debug-unaligned.apk");
-        std::fs::create_dir_all(apk.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&apk, b"apk").expect("write");
-
-        assert_eq!(locate_apk(dir.path(), false).expect("locate"), apk);
+        let apk = write_apk(
+            dir.path(),
+            "app/build/outputs/apk/debug/app-debug-unaligned.apk",
+        );
+        assert_eq!(locate_debug_apk(dir.path()).expect("locate"), apk);
     }
 
     #[test]
-    fn locate_apk_errors_when_nothing_was_built() {
+    fn debug_locate_errors_when_nothing_was_built() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let err = locate_apk(dir.path(), false).unwrap_err();
+        let err = locate_debug_apk(dir.path()).unwrap_err();
         assert_eq!(err.kind(), crate::error::ErrorKind::Build);
+    }
+
+    #[test]
+    fn release_returns_a_verified_apk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let apk = write_apk(dir.path(), RELEASE_APK);
+        let started = SystemTime::now() - Duration::from_secs(60);
+
+        let found = locate_release_apk(dir.path(), started, &FakeCheck::new(&["app-release.apk"]))
+            .expect("verified");
+        assert_eq!(found, apk);
+    }
+
+    /// Regression: a stale signed artifact used to mask an unsigned build.
+    #[test]
+    fn release_rejects_an_unsigned_artifact_written_by_this_build() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_apk(dir.path(), RELEASE_APK);
+        write_apk(
+            dir.path(),
+            "app/build/outputs/apk/release/app-release-unsigned.apk",
+        );
+        // The build started before the unsigned artifact was written.
+        let started = SystemTime::now() - Duration::from_secs(60);
+
+        let err = locate_release_apk(dir.path(), started, &FakeCheck::new(&["app-release.apk"]))
+            .unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::Build);
+        assert!(err.summary().contains("unsigned"));
+    }
+
+    /// Regression: copying unsigned bytes to the conventional name must not pass.
+    #[test]
+    fn release_rejects_an_unsigned_apk_with_a_conventional_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_apk(dir.path(), RELEASE_APK);
+        // The file predates this build, so the freshness rule stays quiet and
+        // only signature verification can catch it.
+        let started = SystemTime::now() + Duration::from_secs(3600);
+
+        let err = locate_release_apk(dir.path(), started, &FakeCheck::new(&[])).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::Build);
+        assert!(err.summary().contains("signature verification"));
+    }
+
+    #[test]
+    fn release_skips_unsigned_siblings_and_verifies_the_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_apk(
+            dir.path(),
+            "app/build/outputs/apk/release/app-release-unsigned.apk",
+        );
+        let signed = write_apk(
+            dir.path(),
+            "app/build/outputs/apk/release/app-release-abi-arm64-v8a.apk",
+        );
+        let started = SystemTime::now() + Duration::from_secs(3600);
+
+        let found = locate_release_apk(
+            dir.path(),
+            started,
+            &FakeCheck::new(&["app-release-abi-arm64-v8a.apk"]),
+        )
+        .expect("verified sibling");
+        assert_eq!(found, signed);
+    }
+
+    #[test]
+    fn release_errors_when_no_apk_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let err = locate_release_apk(
+            dir.path(),
+            SystemTime::now(),
+            &FakeCheck::new(&["app-release.apk"]),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::Build);
+        assert!(err.summary().contains("no APK"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apksigner_rejection_becomes_a_build_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = dir.path().join("apksigner");
+        std::fs::write(&tool, "#!/bin/sh\necho 'DOES NOT VERIFY' >&2\nexit 1\n").expect("write");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let apk = dir.path().join("app-release.apk");
+        std::fs::write(&apk, b"not really an apk").expect("write");
+
+        let check = Apksigner { path: tool };
+        let err = check
+            .verify(&apk)
+            .expect_err("a failing apksigner must fail the build");
+        assert_eq!(err.kind(), crate::error::ErrorKind::Build);
+        assert!(
+            err.why_text()
+                .unwrap_or_default()
+                .contains("DOES NOT VERIFY")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_verifier_rejection_stops_the_release_build() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = dir.path().join("apksigner");
+        std::fs::write(&tool, "#!/bin/sh\nexit 1\n").expect("write");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        write_apk(dir.path(), RELEASE_APK);
+        let started = SystemTime::now() + Duration::from_secs(3600);
+
+        let err = locate_release_apk(dir.path(), started, &Apksigner { path: tool }).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::Build);
+        assert!(err.summary().contains("signature verification"));
     }
 
     fn signing_manifest(text: &str) -> AndxManifest {

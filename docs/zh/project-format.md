@@ -23,7 +23,7 @@ app_id = "com.example.hello"    # 可选，默认 com.example.<name>
 min_sdk = 24                    # 默认 24（Compose Material3 要求 ≥ 24）
 target_sdk = 37.2               # 默认 = compile_sdk；整数或 "37.2" 均可
 compile_sdk = 37.2              # 默认 37.2（androidx 要求 ≥ 37；minor 版本必需）
-# build_tools = "37.0.0"        # 默认由 compile_sdk 派生
+# build_tools = "37.0.0"        # 默认取 AGP 自身使用的版本（当前 AGP 为 36.0.0），不由 compile_sdk 推导
 
 [jdk]
 version = "21"                  # 默认 "21"；"system" 表示用系统任意可用版本

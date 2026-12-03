@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.0; the release path was hardened in v0.1.1 (2026-12-03)
+> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.0; the release-path hardening is on main (v0.1.1 pending)
 > Related docs: all docs/
 
 ## 1. Phase Overview
@@ -100,7 +100,7 @@ Dependencies (parallelism allowed): steps 2-5 are mutually independent and can r
 | 10 `andx run` | ✅ | **verified end-to-end on a real emulator**: install → aapt launcher resolution → am start, screenshot confirms "Hello, andx!" renders |
 | 11 `andx emulator` | ✅ | **measured**: create (auto-installs the system image), start (KVM, booted in 48 s, automatic `-no-window` when headless) |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS output matches TARGET.md §6 |
-| 12 tests | ✅ | 205 unit tests + 16 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
+| 12 tests | ✅ | 215 unit tests + 16 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
 | 13 container e2e | ✅ | full path executed in a clean Debian container on podman (6m25s): static binary → actionable doctor failure → init → SDK bootstrap (cmdline-tools + platform 37.2 + build-tools) → `BUILD SUCCESSFUL` → 12,834,668-byte APK. The script supports `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` for registry mirrors |
 | 14 release pipeline | ✅ | **v0.1.0 is published**: GitHub Actions builds x86_64 and aarch64 static musl binaries (7,297,608 / 6,970,960 bytes) with `.sha256` sidecars; the README one-liner installed it for real, then a cold `andx init hello` + `andx build` in a fresh `~/.andx` produced a 12,834,668-byte APK |
 
@@ -152,7 +152,7 @@ The first `andx build --release` with a real keystore — after v0.1.0 shipped �
 | Defect | Symptom | Fix |
 |---|---|---|
 | managed-region drift undetected | `[signing]` added after `andx init` never reached `app/build.gradle.kts` — no `signingConfigs` at all — yet `andx build` ran normally | `project::managed_drift()` compares managed regions against `andx.toml` read-only; `andx build` now errors and points at `andx init --sync` (the requirement in project-format.md §4, previously unimplemented) |
-| unsigned APK counted as success | `locate_apk` returned `app-release-unsigned.apk`, so `--release` printed `✓ built ...-unsigned.apk` with exit code 0 | release builds skip `-unsigned.apk`; finding only an unsigned artifact raises a `BuildError` that explains the cause |
+| unsigned APK counted as success | the old logic inferred signing from the filename, so an unsigned artifact could pass; acceptance also reproduced "unsigned bytes at `app-release.apk`, build exits 0" | release builds are now gated by a real `apksigner verify` from build-tools: the filename only locates a candidate, and an `-unsigned.apk` written by this build fails immediately |
 | keystore path resolved against `app/` | a documented root-relative `store_file` failed with `Keystore file '.../app/release.keystore' not found` | the generated `signingConfig` uses `rootProject.file(...)` to anchor at the project root |
 
 A separate **flaky CI failure** (about 5% of runs) was pinned down by stress-running the suite: `Text file busy (os error 26)`. `execve` returns ETXTBSY while any process still holds the target file open for writing — in tests it is the fork/write interleaving, in real use it is two andx processes sharing `~/.andx` while one extracts a toolchain and the other runs it. The process layer now retries ETXTBSY up to 8 times with exponential backoff; 60 stress runs, 0 failures.
@@ -180,9 +180,15 @@ Verified using v2 scheme (APK Signature Scheme v2): true
 Signer #1 certificate DN: CN=andx Test, O=andx, C=CN
 ```
 
-Tests: 205 unit + 16 CLI (new cases for drift detection, unsigned-artifact rejection, missing keystore/password, and `sdk install` agreeing with `build`).
+Tests: 215 unit + 16 CLI (new cases for drift detection, unsigned-artifact rejection, missing keystore/password, and `sdk install` agreeing with `build`).
 
-**Known gap**: if the `managed-begin/end` markers are deleted by hand, andx can neither detect nor repair the region (`sync` is a no-op without markers). Not handled yet.
+Added after the acceptance review:
+
+- Verification changed from "look at the filename" to an authoritative `apksigner verify`. Artifacts are also matched against the build start time, so a signed APK from an earlier build can no longer mask an unsigned one from this build.
+- Reproduced during acceptance: placing unsigned bytes at `app-release.apk` (Gradle leaves it alone when the task is up to date) made the old code exit 0 while `apksigner` reported `DOES NOT VERIFY`; the same scenario now exits 3 with the reason.
+- The two direct `spawn` paths in `andx emulator create/start` also retry ETXTBSY.
+
+**Known gap**: if the `managed-begin/end` markers are deleted by hand, andx can neither detect nor repair the region (`sync` is a no-op without markers), and a deleted managed file (such as `gradle.properties`) is not reported as drift.
 
 ### MVP Acceptance (clean Linux machine, no Android Studio)
 

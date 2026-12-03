@@ -54,6 +54,12 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
   - cmdline-tools: `cmdline-tools/latest/bin/sdkmanager` exists and is executable
 - `fsync` before rename (flush to disk, then switch the directory), preventing inconsistent trees after power loss.
 
+## 5.1 Verifying build artifacts
+
+- Before reporting success, `andx build --release` runs build-tools' `apksigner verify` on the artifact. The filename is not evidence: an unsigned file called `app-release.apk` is rejected.
+- An `*-unsigned.apk` written by the current build fails immediately, so a signed APK from an earlier build cannot mask an unsigned one.
+- The verifier comes from the installed build-tools (the revision AGP uses), so nothing is downloaded and no extra component is required.
+
 ## 6. Permissions & File Attributes
 
 - Explicitly set executable bits after extraction (`bin/java`, `bin/gradle`, `sdkmanager`, `adb`, etc.); zips often lose exec bits.

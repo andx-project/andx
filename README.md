@@ -137,7 +137,8 @@ andx doctor → andx init hello → andx build → andx run
 48 s, the APK was installed and the activity launched and rendered:
 
 ![andx run on the emulator](docs/assets/run-emulator.png) The static musl binary and
-`scripts/install.sh` were verified together. Signed release builds were verified
-in v0.1.1 (`andx build --release` → `apksigner verify` passes). See
+`scripts/install.sh` were verified together. Release builds are gated by a real
+`apksigner verify` from build-tools: a build that produces an unsigned APK fails
+instead of reporting success (on main, pending v0.1.1). See
 [roadmap.md](docs/zh/roadmap.md) for the status table and remaining limitations
 (macOS/Windows are unverified; a real corporate proxy was not tested).

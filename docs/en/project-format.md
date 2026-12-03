@@ -23,7 +23,7 @@ app_id = "com.example.hello"    # optional, default com.example.<name>
 min_sdk = 24                    # default 24 (Compose Material3 requires >= 24)
 target_sdk = 37.2               # default = compile_sdk; integer or "37.2" both accepted
 compile_sdk = 37.2              # default 37.2 (androidx requires >= 37; minor level needed)
-# build_tools = "37.0.0"        # default derived from compile_sdk
+# build_tools = "37.0.0"        # default is the revision AGP itself uses (36.0.0 today), not derived from compile_sdk
 
 [jdk]
 version = "21"                  # default "21"; "system" = use any available system JDK

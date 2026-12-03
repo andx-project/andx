@@ -282,14 +282,14 @@ fn is_text_file_busy(_err: &std::io::Error) -> bool {
     false
 }
 
-/// Spawns, retrying briefly while the target binary is still being written.
+/// Runs `attempt`, retrying briefly while the target binary is still being written.
 ///
 /// `execve` returns ETXTBSY when any process still holds the file open for
 /// writing. That is a race, not a broken installation: another thread may have
 /// forked between `write()` and `exec()` (inheriting the descriptor until it
 /// execs), or a concurrent andx process may be extracting the same toolchain.
 /// Retrying turns a spurious failure into a short pause.
-fn with_exec_retry<T, F>(mut attempt: F) -> std::io::Result<T>
+pub fn with_exec_retry<T, F>(mut attempt: F) -> std::io::Result<T>
 where
     F: FnMut() -> std::io::Result<T>,
 {

@@ -175,15 +175,18 @@ pub fn wait_for_boot(adb: &Path, serial: &str, timeout: std::time::Duration) -> 
         .hint("increase the timeout or start the emulator manually"))
 }
 
-/// Locates `aapt` in the newest installed build-tools.
-pub fn aapt_binary(sdk_root: &Path) -> Option<PathBuf> {
+/// Installed build-tools version directories, newest last.
+fn build_tools_dirs(sdk_root: &Path) -> Vec<PathBuf> {
     let build_tools = sdk_root.join("build-tools");
     let mut versions: Vec<PathBuf> = std::fs::read_dir(&build_tools)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
 
     // Newest version last: sort by the numeric components of the directory name.
     versions.sort_by_key(|path| {
@@ -194,10 +197,14 @@ pub fn aapt_binary(sdk_root: &Path) -> Option<PathBuf> {
             .filter_map(|part| part.parse::<u32>().ok())
             .collect::<Vec<u32>>()
     });
+    versions
+}
 
+/// Locates `aapt` in the newest installed build-tools.
+pub fn aapt_binary(sdk_root: &Path) -> Option<PathBuf> {
     // build-tools places its binaries directly in the version directory
     // (`build-tools/37.0.0/aapt`), not under a `bin/` subdirectory.
-    for dir in versions.iter().rev() {
+    for dir in build_tools_dirs(sdk_root).iter().rev() {
         for name in ["aapt", "aapt2"] {
             let candidate = dir.join(crate::process::exe_name(name));
             if candidate.is_file() {
@@ -206,6 +213,18 @@ pub fn aapt_binary(sdk_root: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Locates `apksigner` in the newest installed build-tools.
+///
+/// Release builds are only accepted after this tool confirms the signature;
+/// a filename is not evidence (`docs/security.md` §3).
+pub fn apksigner_binary(sdk_root: &Path) -> Option<PathBuf> {
+    build_tools_dirs(sdk_root)
+        .iter()
+        .rev()
+        .map(|dir| dir.join(crate::process::exe_name("apksigner")))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Reads the launcher component (`package/activity`) from an APK.
@@ -309,6 +328,27 @@ R58M12345\tunauthorized\n\
 
         let found = aapt_binary(dir.path()).expect("aapt2 should be used");
         assert!(found.ends_with(crate::process::exe_name("aapt2")));
+    }
+
+    #[test]
+    fn finds_apksigner_in_the_newest_build_tools() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sdk = dir.path();
+        for version in ["35.0.0", "36.0.0"] {
+            let layout = sdk.join("build-tools").join(version);
+            std::fs::create_dir_all(&layout).expect("mkdir");
+            std::fs::write(layout.join(crate::process::exe_name("apksigner")), b"x")
+                .expect("write");
+        }
+
+        let found = apksigner_binary(sdk).expect("apksigner should be found");
+        assert!(found.ends_with("36.0.0/apksigner") || found.ends_with("36.0.0\\apksigner"));
+    }
+
+    #[test]
+    fn no_build_tools_means_no_apksigner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(apksigner_binary(dir.path()).is_none());
     }
 
     #[test]

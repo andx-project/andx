@@ -201,7 +201,8 @@ pub fn start(
         command.env(key, value);
     }
 
-    let mut child = command.spawn().map_err(|err| {
+    // The emulator binary may still be open for writing right after an install.
+    let mut child = crate::process::with_exec_retry(|| command.spawn()).map_err(|err| {
         Error::device("failed to start the emulator")
             .why(err.to_string())
             .caused_by(err)
@@ -273,7 +274,7 @@ fn run_with_input(spec: &CommandSpec, input: &str) -> Result<crate::process::Out
         command.env(key, value);
     }
 
-    let mut child = command.spawn().map_err(|err| {
+    let mut child = crate::process::with_exec_retry(|| command.spawn()).map_err(|err| {
         Error::environment("failed to run the SDK tool")
             .why(err.to_string())
             .caused_by(err)

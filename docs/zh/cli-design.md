@@ -51,7 +51,7 @@ andx
 | 命令 | 默认行为 |
 |---|---|
 | `init hello` | 在当前目录创建 `hello/`；模板 + `andx.toml` + `gradle wrapper`；若目标已存在且非空 → 报错（除非 `--force`，Phase 2） |
-| `build` | `assembleDebug`；自动确保 JDK/SDK/Gradle；APK 输出路径打印到 stdout（按约定路径 `app/build/outputs/apk/debug/app-debug.apk` 定位，不解析 Gradle 输出）；`--release` 需要 andx.toml `[signing]` 配置（见 project-format.md §2），未配置时报错而非静默降级 |
+| `build` | `assembleDebug`；自动确保 JDK/SDK/Gradle；APK 输出路径打印到 stdout（按约定路径 `app/build/outputs/apk/debug/app-debug.apk` 定位，不解析 Gradle 输出）；`--release` 需要 andx.toml `[signing]` 配置（见 project-format.md §2），未配置时报错而非静默降级；产物必须通过 build-tools 的 `apksigner verify`，未签名即失败 |
 | `run` | 构建后按同一约定路径定位 APK；恰好一台设备 → `adb install -r` + `aapt dump badging` 解析 launcher Activity + `am start`；多台设备 → 列出设备并提示 `--device <serial>`，退出码 1；无设备 → 交互引导创建/启动模拟器（`--yes` 自动创建默认 AVD），emulator 不可用（无 KVM）时打印设备选项并退出码 1 |
 | `doctor` | 按 toolchain.md §7 检查表逐项报告；缺失项附修复命令；最后输出整体 PASS/FAIL 摘要 |
 | `info` | 版本、`ANDX_HOME`（或默认 `~/.andx`）位置、生效配置来源（项目/全局/默认）、关键路径 |

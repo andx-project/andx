@@ -51,7 +51,7 @@ Common global options:
 | Command | Default behavior |
 |---|---|
 | `init hello` | Creates `hello/` in the current dir; template + `andx.toml` + `gradle wrapper`; if the target exists and is non-empty → error (unless `--force`, Phase 2) |
-| `build` | `assembleDebug`; auto-ensures JDK/SDK/Gradle; prints the APK output path to stdout (located at the conventional path `app/build/outputs/apk/debug/app-debug.apk`; Gradle output is not parsed); `--release` requires the `[signing]` section in andx.toml (see project-format.md §2) and errors when unconfigured instead of silently degrading |
+| `build` | `assembleDebug`; auto-ensures JDK/SDK/Gradle; prints the APK output path to stdout (located at the conventional path `app/build/outputs/apk/debug/app-debug.apk`; Gradle output is not parsed); `--release` requires the `[signing]` section in andx.toml (see project-format.md §2) and errors when unconfigured instead of silently degrading; the artifact must pass build-tools' `apksigner verify`, otherwise the build fails |
 | `run` | Builds, then locates the APK at the same conventional path; exactly one device → `adb install -r` + launcher Activity resolved via `aapt dump badging` + `am start`; multiple devices → list them, hint `--device <serial>`, exit code 1; no device → interactively offer to create/start an emulator (`--yes` auto-creates a default AVD), and where emulators are unavailable (no KVM) print device options and exit code 1 |
 | `doctor` | Reports each item from the toolchain.md §7 checklist; missing items get fix commands; final overall PASS/FAIL summary |
 | `info` | Version, `ANDX_HOME` (or default `~/.andx`) location, effective config sources (project/global/default), key paths |
