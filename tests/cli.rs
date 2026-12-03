@@ -314,6 +314,77 @@ fn build_refuses_a_stale_managed_region() {
 }
 
 #[test]
+fn build_refuses_a_project_missing_a_managed_file() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    sandbox.run(&work, &["init", "hello", "--no-install"]);
+    let project = work.join("hello");
+
+    // Delegating to Gradle would build from files andx no longer controls, and
+    // nothing would report the missing configuration.
+    std::fs::remove_file(project.join("gradle.properties")).expect("remove");
+
+    let output = sandbox.run(&project, &["build"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+
+    let text = stderr(&output);
+    assert!(text.contains("out of date"), "got:\n{text}");
+    assert!(text.contains("gradle.properties"), "got:\n{text}");
+    assert!(text.contains("is missing"), "got:\n{text}");
+    assert!(text.contains("andx init --sync"), "got:\n{text}");
+}
+
+#[test]
+fn build_refuses_a_project_whose_managed_markers_were_deleted() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    sandbox.run(&work, &["init", "hello", "--no-install"]);
+    let project = work.join("hello");
+
+    let app = project.join("app/build.gradle.kts");
+    let text = std::fs::read_to_string(&app).expect("read");
+    let stripped: String = text
+        .lines()
+        .filter(|line| !line.contains("andx:managed-"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&app, format!("{stripped}\n")).expect("write");
+
+    let output = sandbox.run(&project, &["build"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+
+    let text = stderr(&output);
+    assert!(text.contains("out of date"), "got:\n{text}");
+    assert!(text.contains("markers"), "got:\n{text}");
+    assert!(text.contains("andx init --sync"), "got:\n{text}");
+}
+
+#[test]
+fn sync_restores_a_deleted_managed_file() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    sandbox.run(&work, &["init", "hello", "--no-install"]);
+    let project = work.join("hello");
+
+    let properties = project.join("gradle.properties");
+    std::fs::remove_file(&properties).expect("remove");
+
+    let output = sandbox.run(&project, &["init", "--sync"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(
+        stdout(&output).contains("gradle.properties"),
+        "sync should report what it restored:\n{}",
+        stdout(&output)
+    );
+    assert!(properties.is_file(), "the file must be back");
+
+    // A second sync has nothing left to do.
+    let output = sandbox.run(&project, &["init", "--sync"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("up to date"));
+}
+
+#[test]
 fn release_build_without_signing_is_a_config_error() {
     let sandbox = Sandbox::new();
     let work = sandbox.work();

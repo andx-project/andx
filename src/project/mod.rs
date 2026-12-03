@@ -5,6 +5,8 @@
 //!
 //! Files carry `andx:managed-begin/end` markers. `andx init --sync` rewrites
 //! only those regions, so dependencies and anything else the user adds survive.
+//! A file whose markers were deleted is rebuilt from the template instead, with
+//! the user-owned `dependencies` block carried over and the original backed up.
 
 use std::path::{Path, PathBuf};
 
@@ -49,7 +51,8 @@ pub fn region(comment: Comment, name: &str, body: &str) -> String {
 /// Replaces the managed region `name`, preserving everything outside it.
 ///
 /// Returns the input unchanged when the markers are absent, so a user-modified
-/// file is never silently destroyed.
+/// file is never silently destroyed. [`sync`] handles that case separately, by
+/// rebuilding the file from the template and backing up the original.
 pub fn replace_region(text: &str, comment: Comment, name: &str, body: &str) -> String {
     let p = comment.prefix();
     let begin = format!("{p} andx:managed-begin {name}");
@@ -361,7 +364,11 @@ pub fn render_all(manifest: &AndxManifest) -> Vec<(PathBuf, String)> {
     ]
 }
 
-/// Files `andx init --sync` may rewrite without touching user content.
+/// Files andx owns: produced by `init`, rewritten by `--sync`.
+///
+/// Every entry carries managed markers, except when the file is missing entirely
+/// or a user removed them — both of which [`managed_drift`] reports and [`sync`]
+/// repairs from the template (`docs/project-format.md` §4).
 const SYNCABLE: &[&str] = &[
     "settings.gradle.kts",
     "build.gradle.kts",
@@ -369,6 +376,44 @@ const SYNCABLE: &[&str] = &[
     "gradle/libs.versions.toml",
     "app/build.gradle.kts",
 ];
+
+/// How a project file disagrees with `andx.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drift {
+    /// The managed region still exists but renders differently.
+    Stale,
+    /// The file exists, but its `andx:managed-begin/end` markers are gone.
+    MarkersMissing,
+    /// A file andx generates is no longer on disk.
+    Missing,
+}
+
+impl Drift {
+    /// Short phrase used in diagnostics.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Drift::Stale => "still holds a configuration generated from an older andx.toml",
+            Drift::MarkersMissing => "lost its andx:managed-begin/end markers",
+            Drift::Missing => "is missing",
+        }
+    }
+}
+
+/// One drifted file plus why it drifted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drifted {
+    /// Path relative to the project root.
+    pub path: PathBuf,
+    /// What kind of disagreement was found.
+    pub kind: Drift,
+}
+
+impl Drifted {
+    /// `"<path> <description>"`, for a human-readable error line.
+    pub fn summary(&self) -> String {
+        format!("{} {}", self.path.display(), self.kind.describe())
+    }
+}
 
 /// Writes a fresh project into `dir`, refusing to clobber an existing project.
 pub fn generate(dir: &Path, manifest: &AndxManifest) -> Result<Vec<PathBuf>> {
@@ -406,17 +451,37 @@ pub fn generate(dir: &Path, manifest: &AndxManifest) -> Result<Vec<PathBuf>> {
 }
 
 /// Rewrites managed regions in place, backing up each changed file.
+///
+/// Repairs three cases, so a project never gets stuck: a stale managed region is
+/// rewritten surgically, and a deleted file or deleted markers are regenerated
+/// from the template. The `dependencies` block stays user-owned throughout.
 pub fn sync(dir: &Path, manifest: &AndxManifest) -> Result<Vec<PathBuf>> {
     let mut changed = Vec::new();
 
     for relative in SYNCABLE {
         let path = dir.join(relative);
+
+        // Nothing to preserve: a missing file is simply regenerated.
         if !path.is_file() {
+            let Some(contents) = rendered_file(relative, manifest) else {
+                continue;
+            };
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+            }
+            std::fs::write(&path, contents).map_err(|err| Error::io(&path, err))?;
+            changed.push(PathBuf::from(relative));
             continue;
         }
 
         let existing = std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?;
-        let updated = updated_file(relative, &existing, manifest);
+
+        // Without markers there is no region to splice, so rebuild the file.
+        let updated = if markers_present(&existing, relative) {
+            updated_file(relative, &existing, manifest)
+        } else {
+            rebuilt_file(relative, &existing, manifest).unwrap_or_else(|| existing.clone())
+        };
 
         if updated != existing {
             let backup = path.with_extension("andx-bak");
@@ -429,68 +494,121 @@ pub fn sync(dir: &Path, manifest: &AndxManifest) -> Result<Vec<PathBuf>> {
     Ok(changed)
 }
 
-/// Managed files whose content no longer matches `andx.toml` (read-only).
+/// Managed files that no longer match `andx.toml` (read-only).
 ///
 /// `docs/project-format.md` §4: `andx build` reports drift instead of silently
 /// building with a stale configuration — a `[signing]` section added to
 /// `andx.toml` after `andx init` would otherwise never reach Gradle.
-pub fn managed_drift(dir: &Path, manifest: &AndxManifest) -> Result<Vec<PathBuf>> {
+///
+/// A deleted file or deleted markers count as drift too: both leave the build
+/// using files andx no longer controls, and both are repairable by `--sync`.
+pub fn managed_drift(dir: &Path, manifest: &AndxManifest) -> Result<Vec<Drifted>> {
     let mut drifted = Vec::new();
 
     for relative in SYNCABLE {
         let path = dir.join(relative);
+
         if !path.is_file() {
+            drifted.push(Drifted {
+                path: PathBuf::from(relative),
+                kind: Drift::Missing,
+            });
             continue;
         }
 
         let existing = std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?;
+
+        if !markers_present(&existing, relative) {
+            drifted.push(Drifted {
+                path: PathBuf::from(relative),
+                kind: Drift::MarkersMissing,
+            });
+            continue;
+        }
+
         if updated_file(relative, &existing, manifest) != existing {
-            drifted.push(PathBuf::from(relative));
+            drifted.push(Drifted {
+                path: PathBuf::from(relative),
+                kind: Drift::Stale,
+            });
         }
     }
 
     Ok(drifted)
 }
 
+/// The marker comment style and region name a file uses.
+fn managed_region(relative: &str) -> Option<(Comment, &'static str)> {
+    match relative {
+        "gradle/libs.versions.toml" => Some((Comment::Hash, "catalog")),
+        "gradle.properties" => Some((Comment::Hash, "properties")),
+        "settings.gradle.kts" => Some((Comment::Slash, "settings")),
+        "build.gradle.kts" => Some((Comment::Slash, "root-plugins")),
+        "app/build.gradle.kts" => Some((Comment::Slash, "android-config")),
+        _ => None,
+    }
+}
+
+/// The complete template for a managed file.
+fn rendered_file(relative: &str, manifest: &AndxManifest) -> Option<String> {
+    match relative {
+        "settings.gradle.kts" => Some(settings_script(manifest)),
+        "build.gradle.kts" => Some(root_build_script()),
+        "gradle.properties" => Some(gradle_properties()),
+        "gradle/libs.versions.toml" => Some(version_catalog(manifest)),
+        "app/build.gradle.kts" => Some(app_build_script(manifest)),
+        _ => None,
+    }
+}
+
+/// Whether both markers of a file's managed region are still there.
+fn markers_present(text: &str, relative: &str) -> bool {
+    let Some((comment, name)) = managed_region(relative) else {
+        return true;
+    };
+    let p = comment.prefix();
+    text.contains(&format!("{p} andx:managed-begin {name}"))
+        && text.contains(&format!("{p} andx:managed-end {name}"))
+}
+
 /// Replaces the managed region of one file, leaving user content untouched.
 fn updated_file(relative: &str, existing: &str, manifest: &AndxManifest) -> String {
-    match relative {
-        "gradle/libs.versions.toml" => replace_region(
-            existing,
-            Comment::Hash,
-            "catalog",
-            tail_of(&version_catalog(manifest), Comment::Hash, "catalog"),
-        ),
-        "gradle.properties" => replace_region(
-            existing,
-            Comment::Hash,
-            "properties",
-            tail_of(&gradle_properties(), Comment::Hash, "properties"),
-        ),
-        "settings.gradle.kts" => replace_region(
-            existing,
-            Comment::Slash,
-            "settings",
-            tail_of(&settings_script(manifest), Comment::Slash, "settings"),
-        ),
-        "build.gradle.kts" => replace_region(
-            existing,
-            Comment::Slash,
-            "root-plugins",
-            tail_of(&root_build_script(), Comment::Slash, "root-plugins"),
-        ),
-        "app/build.gradle.kts" => replace_region(
-            existing,
-            Comment::Slash,
-            "android-config",
-            tail_of(
-                &app_build_script(manifest),
-                Comment::Slash,
-                "android-config",
-            ),
-        ),
-        _ => existing.to_string(),
+    let (Some((comment, name)), Some(rendered)) =
+        (managed_region(relative), rendered_file(relative, manifest))
+    else {
+        return existing.to_string();
+    };
+
+    replace_region(existing, comment, name, tail_of(&rendered, comment, name))
+}
+
+/// Rebuilds a whole file whose markers were removed.
+///
+/// The `dependencies` block in `app/build.gradle.kts` is the one thing andx never
+/// owns, so it is carried over from the existing file when it can be found.
+fn rebuilt_file(relative: &str, existing: &str, manifest: &AndxManifest) -> Option<String> {
+    let rendered = rendered_file(relative, manifest)?;
+    if relative != "app/build.gradle.kts" {
+        return Some(rendered);
     }
+
+    let (Some((start, end)), Some((user_start, user_end))) =
+        (dependencies_span(&rendered), dependencies_span(existing))
+    else {
+        return Some(rendered);
+    };
+
+    let mut rebuilt = rendered;
+    rebuilt.replace_range(start..end, &existing[user_start..user_end]);
+    Some(rebuilt)
+}
+
+/// Byte span of the `dependencies { ... }` block, closing brace included.
+fn dependencies_span(text: &str) -> Option<(usize, usize)> {
+    let needle = "dependencies {";
+    let start = text.find(needle)?;
+    let offset = text[start + needle.len()..].find("\n}\n")?;
+    Some((start, start + needle.len() + offset + "\n}\n".len()))
 }
 
 /// Extracts the inner body of a managed region from rendered text.
@@ -732,7 +850,12 @@ dependencies {\n    implementation(\"user:lib:1.0\")\n}\n";
         });
 
         let drift = managed_drift(dir.path(), &signed).expect("drift");
-        assert!(drift.iter().any(|p| p.ends_with("app/build.gradle.kts")));
+        assert!(
+            drift
+                .iter()
+                .any(|d| d.path.ends_with("app/build.gradle.kts") && d.kind == Drift::Stale),
+            "drift: {drift:?}"
+        );
     }
 
     #[test]
@@ -770,5 +893,105 @@ dependencies {\n    implementation(\"user:lib:1.0\")\n}\n";
                 "{path} is neither synced nor knowingly user-owned"
             );
         }
+    }
+
+    #[test]
+    fn a_deleted_managed_file_is_reported_and_restored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let m = manifest("hello");
+        generate(dir.path(), &m).expect("generate");
+
+        let properties = dir.path().join("gradle.properties");
+        std::fs::remove_file(&properties).expect("remove");
+
+        let drift = managed_drift(dir.path(), &m).expect("drift");
+        assert_eq!(
+            drift,
+            vec![Drifted {
+                path: PathBuf::from("gradle.properties"),
+                kind: Drift::Missing,
+            }],
+            "a deleted managed file must be reported"
+        );
+
+        let changed = sync(dir.path(), &m).expect("sync");
+        assert_eq!(changed, vec![PathBuf::from("gradle.properties")]);
+        assert!(properties.is_file(), "sync must recreate the file");
+        assert!(
+            managed_drift(dir.path(), &m).expect("drift").is_empty(),
+            "the project must be current after syncing"
+        );
+        assert!(
+            !dir.path().join("gradle.andx-bak").exists(),
+            "a file that did not exist cannot be backed up"
+        );
+    }
+
+    #[test]
+    fn deleted_markers_are_reported_as_drift() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let m = manifest("hello");
+        generate(dir.path(), &m).expect("generate");
+
+        let app = dir.path().join("app/build.gradle.kts");
+        std::fs::write(&app, without_markers(&app)).expect("write");
+
+        let drift = managed_drift(dir.path(), &m).expect("drift");
+        assert_eq!(
+            drift,
+            vec![Drifted {
+                path: PathBuf::from("app/build.gradle.kts"),
+                kind: Drift::MarkersMissing,
+            }],
+            "removing the markers must be reported, not treated as a user edit"
+        );
+    }
+
+    #[test]
+    fn sync_restores_deleted_markers_and_keeps_dependencies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let m = manifest("hello");
+        generate(dir.path(), &m).expect("generate");
+
+        let app = dir.path().join("app/build.gradle.kts");
+        let custom = without_markers(&app).replace(
+            "    implementation(libs.androidx.core.ktx)",
+            "    implementation(libs.androidx.core.ktx)\n    implementation(\"com.squareup.okhttp3:okhttp:5.0.0\")",
+        );
+        std::fs::write(&app, &custom).expect("write");
+
+        let changed = sync(dir.path(), &m).expect("sync");
+        assert_eq!(changed, vec![PathBuf::from("app/build.gradle.kts")]);
+
+        let restored = std::fs::read_to_string(&app).expect("read");
+        assert!(
+            restored.contains("// andx:managed-begin android-config")
+                && restored.contains("// andx:managed-end android-config"),
+            "sync must put the markers back: {restored}"
+        );
+        assert!(
+            restored.contains("com.squareup.okhttp3:okhttp"),
+            "the user-owned dependencies block must survive: {restored}"
+        );
+        assert!(
+            dir.path().join("app/build.gradle.andx-bak").is_file(),
+            "the rewritten file must be backed up"
+        );
+        assert!(
+            managed_drift(dir.path(), &m).expect("drift").is_empty(),
+            "the project must be current after syncing"
+        );
+    }
+
+    /// Reads a generated file and drops its `andx:managed-*` marker lines.
+    fn without_markers(path: &Path) -> String {
+        let text = std::fs::read_to_string(path).expect("read");
+        let mut stripped: String = text
+            .lines()
+            .filter(|line| !line.contains("andx:managed-"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        stripped.push('\n');
+        stripped
     }
 }

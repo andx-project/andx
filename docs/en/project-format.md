@@ -126,7 +126,15 @@ hello/
 
 **Conflict rule**: andx.toml is the source of truth, but **only over managed regions**. Fragments maintained by andx in generated files are wrapped in `// andx:managed-begin` / `// andx:managed-end` comments (versions, SDK levels, signing, repository lists, and other mapped content); the `dependencies` block and everything else belong to the user and are never rewritten by andx. Drift detection uses no hash comment: a managed region is a pure function of `andx.toml`, so `project::managed_drift()` re-renders it at build time and compares it character by character with what is on disk (read-only), which means edits outside managed regions are never mistaken for drift. When `andx build` finds a difference it errors and suggests `andx init --sync` (enforced since v0.1.1); `--sync` rewrites only managed regions and backs up the original file (`*.andx-bak`) first.
 
-> Known gap: if the `managed-begin/end` markers are deleted by hand, both `sync` and drift detection become no-ops, so andx cannot tell that the file has left managed control.
+**Three kinds of drift and their repairs** (since v0.1.2; `managed_drift()` returns `Drifted { path, kind }`):
+
+| Kind | Detected when | `andx build` | `andx init --sync` |
+|---|---|---|---|
+| `Stale` | the managed region exists but differs from what `andx.toml` renders | errors, exit code 1 | rewrites only the managed region, every other byte untouched |
+| `MarkersMissing` | the file exists but its `managed-begin/end` markers are gone | errors, exit code 1 | rebuilds the whole file from the template; the `dependencies` block of `app/build.gradle.kts` is carried over |
+| `Missing` | a file andx generates is no longer on disk | errors, exit code 1 | regenerates it from the template (nothing to back up, so no `*.andx-bak`) |
+
+A rebuild writes a `*.andx-bak` backup first, so hand edits remain recoverable. "Managed files" means exactly five: `settings.gradle.kts`, `build.gradle.kts`, `gradle.properties`, `gradle/libs.versions.toml` and `app/build.gradle.kts`. `AndroidManifest.xml` and `MainActivity.kt` become user-owned after generation, so deleting them is not drift — the build itself reports it.
 
 ## 5. Lockfile Decision
 

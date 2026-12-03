@@ -118,21 +118,20 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
 ///
 /// Building with a stale managed region silently ignores configuration the user
 /// just added (`docs/project-format.md` §4), so this is an error, not a warning.
+/// A deleted managed file or deleted markers count too: in both cases Gradle
+/// would build from files andx no longer controls.
 fn require_synced(project_dir: &Path, manifest: &AndxManifest) -> Result<()> {
     let drifted = project::managed_drift(project_dir, manifest)?;
     if drifted.is_empty() {
         return Ok(());
     }
 
-    let listed: Vec<String> = drifted.iter().map(|p| p.display().to_string()).collect();
+    let listed: Vec<String> = drifted.iter().map(project::Drifted::summary).collect();
 
     Err(
         Error::project("the project files are out of date with andx.toml")
-            .why(format!(
-                "{} still holds a configuration generated from an older andx.toml",
-                listed.join(", ")
-            ))
-            .fixable("rewrites the managed regions and keeps your own code")
+            .why(listed.join("; "))
+            .fixable("rewrites the managed regions, restores deleted ones and keeps your own code")
             .hint("andx init --sync"),
     )
 }

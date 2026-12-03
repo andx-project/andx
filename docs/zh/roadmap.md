@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已实现并发布 v0.1.1（含发布路径加固）
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已实现并发布 v0.1.1（含发布路径加固）；同步边界收尾位于主线（待发布为 v0.1.2）
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -100,7 +100,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 | 10 `andx run` | ✅ | **已在真实模拟器上端到端验证**：install → aapt 解析 launcher → am start，截图确认 "Hello, andx!" 渲染 |
 | 11 `andx emulator` | ✅ | **已实测**：create（自动装 system-image）、start（KVM、48s 引导完成、无显示时自动 `-no-window`） |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS 输出与 TARGET.md §6 一致 |
-| 12 测试 | ✅ | 215 个单元测试 + 16 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
+| 12 测试 | ✅ | 223 个单元测试 + 19 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
 | 13 容器 e2e | ✅ | podman 干净 Debian 容器内跑通完整路径（6m25s）：静态二进制 → doctor 可行动报错 → init → SDK 引导（cmdline-tools + platform 37.2 + build-tools）→ `BUILD SUCCESSFUL` → APK 12834668 字节。脚本支持 `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` 适配镜像站 |；**已纳入 CI**：`cold-e2e` 工作流在 push/每周定时/手动触发时，用无缓存挂载的干净 Debian 容器重跑 `doctor → init → build`（GitHub runner 无可用 KVM，`run` 步骤显式跳过并说明），2026-12-03 首次运行 5 分钟内通过
 | 14 发布管道 | ✅ | **已实际发布 v0.1.0**：GitHub Actions 构建 x86_64 + aarch64 静态 musl 二进制（7,297,608 / 6,970,960 字节）并附 `.sha256`；README 的 `curl \| sh` 一行命令实测安装成功，随后从零 `~/.andx` 冷启动 `andx init hello` + `andx build` 产出 12,834,668 字节 APK |
 
@@ -188,7 +188,40 @@ Signer #1 certificate DN: CN=andx Test, O=andx, C=CN
 - 验收复现记录：把未签名字节放到 `app-release.apk`（Gradle 判定 up-to-date 时不会被覆盖），旧逻辑返回退出码 0，而 `apksigner` 对该文件报 `DOES NOT VERIFY`；修复后同一场景退出码 3 并给出原因。
 - `andx emulator create/start` 两条直接 `spawn` 路径也接入了 ETXTBSY 重试。
 
-**已知残留**：受管区域的 `managed-begin/end` 标记若被人工删除，`andx` 既无法比对也无法修复（`sync` 对无标记文件是 no-op）；被删除的受管文件（如 `gradle.properties`）不会被漂移检测报出。
+### v0.1.2 同步边界收尾（2026-12-03）
+
+v0.1.1 遗留的两个漂移缺口在本轮关闭：andx 现在能识别**受管标记被删**与**受管文件被删**，并由 `andx init --sync` 修复。`project::managed_drift()` 的返回值从 `Vec<PathBuf>` 升级为 `Vec<Drifted { path, kind }>`，`kind` 区分 `Stale` / `MarkersMissing` / `Missing`，构建报错会逐条说明是哪种问题（例如 `app/build.gradle.kts lost its andx:managed-begin/end markers`）。
+
+| 场景 | 旧行为 | 新行为 |
+|---|---|---|
+| `[signing]` 等配置改动导致区域过期 | 报错 | 报错（不变） |
+| 手工删除 `managed-begin/end` 标记 | 检测不到，`sync` 是 no-op | 报 `MarkersMissing`；`sync` 用模板重建文件，`dependencies` 块从原文件沿用，先写 `*.andx-bak` |
+| 删除 `gradle.properties` 等受管文件 | 检测不到 | 报 `Missing`；`sync` 按模板重新生成（无内容可备份，不写 bak） |
+
+`AndroidManifest.xml` 与 `MainActivity.kt` 生成后归用户所有，删除它们不算漂移，由构建自身报错——这一点在 project-format.md §4 中明确写出，避免 andx 覆盖用户代码。
+
+验收证据（真实项目，非 mock）：
+
+```text
+$ rm gradle.properties && andx init --sync
+updated gradle.properties
+✓ 1 file(s) updated          # 与原生成文件逐字节一致（diff 为空）
+
+$ # 删掉 app/build.gradle.kts 的标记行，并加一个用户依赖
+$ andx build
+✗ the project files are out of date with andx.toml
+  Why: app/build.gradle.kts lost its andx:managed-begin/end markers
+  andx can fix this automatically: yes (rewrites the managed regions, restores deleted ones and keeps your own code)
+  Next step: andx init --sync
+[exit 1]
+
+$ andx init --sync && grep -c 'andx:managed-' app/build.gradle.kts
+2                            # 标记回来了
+$ grep okhttp app/build.gradle.kts
+    implementation("com.squareup.okhttp3:okhttp:5.0.0")   # 用户依赖保留
+```
+
+测试：223 单元 + 19 CLI（新增「删除受管文件后 build 报错」「删除标记后 build 报错」「sync 还原被删文件」「sync 还原标记并保留 dependencies」等用例）。
 
 ### MVP 验收标准（干净 Linux 机器，无需 Android Studio）
 

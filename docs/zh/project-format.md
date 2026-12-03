@@ -126,7 +126,15 @@ hello/
 
 **冲突规则**：andx.toml 是事实源，但**只管辖受管区域**。生成文件中由 andx 维护的片段用 `// andx:managed-begin` / `// andx:managed-end` 注释标记（版本号、SDK levels、signing、仓库列表等映射内容）；`dependencies` 块与其余内容由用户拥有，andx 永不重写。漂移检测不使用哈希注释：受管区域的渲染是 `andx.toml` 的纯函数，`project::managed_drift()` 在构建时重新渲染并与磁盘内容逐字比对（只读，不写文件），因此用户区域的手改不会被误判。`andx build` 发现不一致时报错并提示运行 `andx init --sync`（v0.1.1 起生效）；`--sync` 只重写受管区域，重写前备份原文件（`*.andx-bak`）。
 
-> 已知缺口：若 `managed-begin/end` 标记被人工删除，`sync` 与漂移检测都会变成 no-op，andx 无法发现该文件已脱离管理。
+**三种漂移与修复**（v0.1.2 起，`managed_drift()` 返回 `Drifted { path, kind }`）：
+
+| 种类 | 判定 | `andx build` | `andx init --sync` |
+|---|---|---|---|
+| `Stale` | 受管区域存在但与 `andx.toml` 渲染结果不同 | 报错，退出码 1 | 只重写受管区域，其余字节不动 |
+| `MarkersMissing` | 文件存在但 `managed-begin/end` 标记缺失 | 报错，退出码 1 | 用模板重建整个文件；`app/build.gradle.kts` 的 `dependencies` 块从原文件沿用 |
+| `Missing` | andx 生成的文件已不存在 | 报错，退出码 1 | 按模板重新生成（无内容可备份，不写 `*.andx-bak`） |
+
+重建会先写 `*.andx-bak` 备份，因此手工改动仍可找回。受管文件特指 `settings.gradle.kts`、`build.gradle.kts`、`gradle.properties`、`gradle/libs.versions.toml`、`app/build.gradle.kts` 五个；`AndroidManifest.xml` 与 `MainActivity.kt` 生成一次后归用户所有，删除它们不会被视为漂移（由构建自身报错）。
 
 ## 5. Lockfile 决策
 

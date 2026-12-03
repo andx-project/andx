@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.1, including the release-path hardening
+> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.1, including the release-path hardening; the sync boundary closure is on main (v0.1.2 pending)
 > Related docs: all docs/
 
 ## 1. Phase Overview
@@ -100,7 +100,7 @@ Dependencies (parallelism allowed): steps 2-5 are mutually independent and can r
 | 10 `andx run` | ✅ | **verified end-to-end on a real emulator**: install → aapt launcher resolution → am start, screenshot confirms "Hello, andx!" renders |
 | 11 `andx emulator` | ✅ | **measured**: create (auto-installs the system image), start (KVM, booted in 48 s, automatic `-no-window` when headless) |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS output matches TARGET.md §6 |
-| 12 tests | ✅ | 215 unit tests + 16 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
+| 12 tests | ✅ | 223 unit tests + 19 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
 | 13 container e2e | ✅ | full path executed in a clean Debian container on podman (6m25s): static binary → actionable doctor failure → init → SDK bootstrap (cmdline-tools + platform 37.2 + build-tools) → `BUILD SUCCESSFUL` → 12,834,668-byte APK. The script supports `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` for registry mirrors |; **now part of CI**: the `cold-e2e` workflow re-runs `doctor → init → build` in a cache-free Debian container on every relevant push, weekly, and on demand (GitHub runners have no usable KVM, so the `run` step is skipped explicitly); first run passed in 2026-12-03 in under five minutes
 | 14 release pipeline | ✅ | **v0.1.0 is published**: GitHub Actions builds x86_64 and aarch64 static musl binaries (7,297,608 / 6,970,960 bytes) with `.sha256` sidecars; the README one-liner installed it for real, then a cold `andx init hello` + `andx build` in a fresh `~/.andx` produced a 12,834,668-byte APK |
 
@@ -188,7 +188,40 @@ Added after the acceptance review:
 - Reproduced during acceptance: placing unsigned bytes at `app-release.apk` (Gradle leaves it alone when the task is up to date) made the old code exit 0 while `apksigner` reported `DOES NOT VERIFY`; the same scenario now exits 3 with the reason.
 - The two direct `spawn` paths in `andx emulator create/start` also retry ETXTBSY.
 
-**Known gap**: if the `managed-begin/end` markers are deleted by hand, andx can neither detect nor repair the region (`sync` is a no-op without markers), and a deleted managed file (such as `gradle.properties`) is not reported as drift.
+### v0.1.2 sync boundary closure (2026-12-03)
+
+The two drift gaps left by v0.1.1 are closed: andx now recognises a **deleted managed marker pair** and a **deleted managed file**, and `andx init --sync` repairs both. `project::managed_drift()` returns `Vec<Drifted { path, kind }>` instead of `Vec<PathBuf>`, with `kind` distinguishing `Stale` / `MarkersMissing` / `Missing`, so the build error names the actual problem (for example `app/build.gradle.kts lost its andx:managed-begin/end markers`).
+
+| Scenario | Before | Now |
+|---|---|---|
+| a config change such as `[signing]` leaves the region stale | errors | errors (unchanged) |
+| the `managed-begin/end` markers are deleted by hand | undetected; `sync` was a no-op | reported as `MarkersMissing`; `sync` rebuilds the file from the template, carries the `dependencies` block over, and writes `*.andx-bak` first |
+| a managed file such as `gradle.properties` is deleted | undetected | reported as `Missing`; `sync` regenerates it from the template (nothing to back up, so no bak file) |
+
+`AndroidManifest.xml` and `MainActivity.kt` become user-owned after generation, so deleting them is not drift — the build itself reports it. That is now stated in project-format.md §4 so andx never overwrites user code.
+
+Acceptance evidence (a real project, not a mock):
+
+```text
+$ rm gradle.properties && andx init --sync
+updated gradle.properties
+✓ 1 file(s) updated          # byte-identical to the original (empty diff)
+
+$ # marker lines removed from app/build.gradle.kts, plus a user dependency
+$ andx build
+✗ the project files are out of date with andx.toml
+  Why: app/build.gradle.kts lost its andx:managed-begin/end markers
+  andx can fix this automatically: yes (rewrites the managed regions, restores deleted ones and keeps your own code)
+  Next step: andx init --sync
+[exit 1]
+
+$ andx init --sync && grep -c 'andx:managed-' app/build.gradle.kts
+2                            # markers are back
+$ grep okhttp app/build.gradle.kts
+    implementation("com.squareup.okhttp3:okhttp:5.0.0")   # user dependency kept
+```
+
+Tests: 223 unit + 19 CLI (new cases for "build fails on a deleted managed file", "build fails on deleted markers", "sync restores a deleted file", and "sync restores markers and keeps dependencies").
 
 ### MVP Acceptance (clean Linux machine, no Android Studio)
 
