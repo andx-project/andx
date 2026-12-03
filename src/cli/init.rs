@@ -66,6 +66,21 @@ fn run_sync(ui: &Ui, _opts: &GlobalOptions, cwd: &Path) -> Result<()> {
     let manifest_path = cwd.join(config::MANIFEST_FILE);
     let manifest = config::load(&manifest_path)?;
 
+    // `andx_version` records the version that last wrote the managed regions, so
+    // syncing has to refresh it: otherwise `andx build` keeps warning that the
+    // project is stale no matter how often the user runs this.
+    let current = env!("CARGO_PKG_VERSION");
+    if manifest.andx_version.as_deref() != Some(current) {
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|err| Error::io(&manifest_path, err))?;
+        let updated = config::set_andx_version(&text, current);
+        if updated != text {
+            std::fs::write(&manifest_path, &updated)
+                .map_err(|err| Error::io(&manifest_path, err))?;
+            ui.info(format!("andx_version = \"{current}\" in andx.toml"));
+        }
+    }
+
     let changed = project::sync(cwd, &manifest)?;
     if changed.is_empty() {
         ui.success("project files are already up to date");

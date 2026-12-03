@@ -68,9 +68,112 @@ pub fn save(path: impl AsRef<Path>, manifest: &AndxManifest) -> Result<()> {
     std::fs::write(path, text).map_err(|err| Error::io(path, err))
 }
 
+/// Rewrites only the top-level `andx_version` key.
+///
+/// `andx.toml` belongs to the user, so this edits the one line in place instead
+/// of re-serializing: comments, key order and spacing all survive, which
+/// [`save`] would not preserve.
+pub fn set_andx_version(text: &str, version: &str) -> String {
+    let assignment = format!("andx_version = \"{version}\"");
+    let mut out = String::with_capacity(text.len() + assignment.len() + 2);
+    let mut replaced = false;
+
+    for line in text.lines() {
+        if !replaced {
+            if is_andx_version_key(line) {
+                out.push_str(&assignment);
+                out.push('\n');
+                replaced = true;
+                continue;
+            }
+            // No key yet: place it above the first section, in the top-level
+            // region, so a leading comment block stays where the user wrote it.
+            if line.trim_start().starts_with('[') {
+                out.push_str(&assignment);
+                out.push_str("\n\n");
+                replaced = true;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    // `lines()` drops a trailing newline; do not invent one the user never had.
+    if !text.is_empty() && !text.ends_with('\n') {
+        out.pop();
+    }
+
+    if !replaced {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&assignment);
+        out.push('\n');
+    }
+
+    out
+}
+
+/// Whether `line` assigns the top-level `andx_version` key.
+fn is_andx_version_key(line: &str) -> bool {
+    match line.trim_start().strip_prefix("andx_version") {
+        // Rejects `andx_version_extra = 1`: the remainder must be the `=`.
+        Some(rest) => rest.trim_start().starts_with('='),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_andx_version_replaces_the_key_and_keeps_everything_else() {
+        let text = "# my notes\nandx_version = \"0.1.0\"\n\n[project]\nname = \"hello\"\n";
+        let updated = set_andx_version(text, "9.9.9");
+
+        assert_eq!(
+            updated,
+            "# my notes\nandx_version = \"9.9.9\"\n\n[project]\nname = \"hello\"\n"
+        );
+        // The result must still be a valid manifest.
+        let parsed = parse_str(&updated, "andx.toml").expect("valid");
+        assert_eq!(parsed.andx_version.as_deref(), Some("9.9.9"));
+    }
+
+    #[test]
+    fn set_andx_version_inserts_the_key_when_it_is_absent() {
+        let text = "[project]\nname = \"hello\"\n";
+        let updated = set_andx_version(text, "1.2.3");
+
+        assert_eq!(
+            updated,
+            "andx_version = \"1.2.3\"\n\n[project]\nname = \"hello\"\n"
+        );
+        let parsed = parse_str(&updated, "andx.toml").expect("valid");
+        assert_eq!(parsed.andx_version.as_deref(), Some("1.2.3"));
+    }
+
+    #[test]
+    fn set_andx_version_does_not_touch_a_similar_key() {
+        let text = "andx_version_extra = 1\n[project]\nname = \"hello\"\n";
+        let updated = set_andx_version(text, "1.2.3");
+
+        assert!(updated.contains("andx_version = \"1.2.3\""), "{updated}");
+        assert!(updated.contains("andx_version_extra = 1"), "{updated}");
+    }
+
+    #[test]
+    fn set_andx_version_preserves_a_missing_trailing_newline() {
+        let text = "andx_version = \"0.1.0\"\n[project]\nname = \"hello\"";
+        let updated = set_andx_version(text, "2.0.0");
+
+        assert!(updated.ends_with("name = \"hello\""), "{updated:?}");
+        assert!(
+            updated.starts_with("andx_version = \"2.0.0\"\n"),
+            "{updated:?}"
+        );
+    }
 
     #[test]
     fn parse_reports_syntax_errors_with_origin() {

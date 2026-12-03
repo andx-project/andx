@@ -58,7 +58,7 @@ key_password_env = "ANDX_KEY_PASSWORD"
 - 显式指定时 andx 负责校验兼容性（AGP ↔ Gradle ↔ JDK ↔ compileSdk），不匹配给出可执行的修正建议。
 - **`[mirror]` 项目级只允许 `maven`**：它被写入生成的 settings.gradle.kts，随项目一起可复现；`jdk`/`gradle` 镜像影响工具链获取，属于环境行为，只允许写在全局配置。项目级出现其他键时报 `ConfigError`。
 - `compile_sdk` 改变时，`andx build` 前 andx 自动安装对应 platform 包。
-- **`andx_version` 由 andx 自动维护**：记录生成或最近一次 `init --sync` 时的 andx 版本。andx 升级导致模板常量变化时，用它检测模板漂移并对老项目提示 sync；缺失时按最老支持版本处理并提示。
+- **`andx_version` 由 andx 自动维护**：记录生成或最近一次 `init --sync` 时的 andx 版本。andx 升级导致模板常量变化时，用它检测模板漂移并对老项目提示 sync；缺失时按最老支持版本处理并提示。`init --sync` 会原地只改这一行（不重新序列化整个文件），因此用户的注释与格式不受影响。
 - **`compile_sdk` / `target_sdk` 支持 minor 版本**：写整数 `37` 或字符串 `"37.2"` 均可；写入 Gradle 时展开为 `compileSdk = 37` + `compileSdkMinor = 2`。
 - **项目名规范化**：`init` 时 `name` 小写化、`-`→`_` 后派生 `app_id`；规范化后仍非法（如数字开头、含其他符号）→ 报错并给出合法建议名。
 - **`[signing]` 可选**：未配置时 `andx build --release` 报错并提示配置签名（不静默使用 debug 签名）；密码只支持环境变量引用，andx 不存储、不记录明文。
