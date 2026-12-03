@@ -112,6 +112,9 @@ pub trait Progress: Send + Sync {
     fn start(&self, label: &str, total: Option<u64>);
     fn advance(&self, downloaded: u64, total: Option<u64>);
     fn finish(&self);
+
+    /// Free-form notice (mirror fallback, retry, …). Ignored by default.
+    fn note(&self, _message: &str) {}
 }
 
 /// A progress sink that ignores everything (tests, `--quiet`).
@@ -720,6 +723,12 @@ impl Progress for PercentProgress {
     fn finish(&self) {
         if self.enabled {
             eprintln!("  {}: done", self.label);
+        }
+    }
+
+    fn note(&self, message: &str) {
+        if self.enabled {
+            eprintln!("  {message}");
         }
     }
 }

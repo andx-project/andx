@@ -18,12 +18,38 @@ RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
         sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list; \
     fi
 
+# The headless emulator is a Linux desktop binary: it links against X11,
+# PulseAudio and GL even when started with -no-window, and exits 127 without
+# them. Keep the list minimal but complete for `andx run`.
+ARG EMULATOR_RUNTIME=1
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         unzip \
         openjdk-21-jdk-headless \
+    && if [ "$EMULATOR_RUNTIME" = "1" ]; then \
+        apt-get install -y --no-install-recommends \
+            libpulse0 \
+            libx11-6 \
+            libxcb1 \
+            libxcomposite1 \
+            libxcursor1 \
+            libxdamage1 \
+            libxext6 \
+            libxfixes3 \
+            libxi6 \
+            libxrandr2 \
+            libxrender1 \
+            libxtst6 \
+            libsm6 \
+            libice6 \
+            libgl1 \
+            libnss3 \
+            libgbm1 \
+            libasound2t64; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 
 ENV LANG=C.UTF-8

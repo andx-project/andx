@@ -49,28 +49,42 @@ pub fn ensure_distribution(
     home.ensure_layout()?;
 
     let mut last_error: Option<Error> = None;
+    let mut mirror_failure: Option<(String, String)> = None;
 
-    for checksum_url in
-        crate::config::global::candidate_urls(mirror, &checksum_url(version), strict)
-    {
+    for checksum_url in candidates(mirror, &checksum_url(version), strict) {
         let checksum_text =
             match downloader.fetch_text(&checksum_url, std::time::Duration::from_secs(24 * 3600)) {
                 Ok(text) => text,
                 Err(err) => {
+                    if is_mirror_url(mirror, &checksum_url) {
+                        mirror_failure = Some((checksum_url.clone(), err.summary().to_string()));
+                    }
                     last_error = Some(err);
                     continue;
                 }
             };
         let checksum = parse_checksum(&checksum_text)?;
 
-        for candidate in
-            crate::config::global::candidate_urls(mirror, &distribution_url(version), strict)
-        {
-            let request = DownloadRequest::new(candidate, format!("Gradle {version}"))
+        for candidate in candidates(mirror, &distribution_url(version), strict) {
+            let request = DownloadRequest::new(candidate.clone(), format!("Gradle {version}"))
                 .with_checksum(checksum.clone());
             match downloader.fetch_with_progress(&request, progress) {
-                Ok(archive_path) => return install_from_archive(home, version, &archive_path),
-                Err(err) => last_error = Some(err),
+                Ok(archive_path) => {
+                    if !is_mirror_url(mirror, &candidate)
+                        && let Some((failed, reason)) = &mirror_failure
+                    {
+                        progress.note(&format!(
+                            "mirror {failed} unusable ({reason}); using the official host"
+                        ));
+                    }
+                    return install_from_archive(home, version, &archive_path);
+                }
+                Err(err) => {
+                    if is_mirror_url(mirror, &candidate) {
+                        mirror_failure = Some((candidate.clone(), err.summary().to_string()));
+                    }
+                    last_error = Some(err);
+                }
             }
         }
     }
@@ -79,6 +93,40 @@ pub fn ensure_distribution(
         Error::network(format!("no download source available for Gradle {version}"))
             .hint("check [mirror] gradle in the global config")
     }))
+}
+
+/// Candidate URLs for a Gradle artifact, most specific first.
+///
+/// `[mirror] gradle` normally mirrors the official host, so andx swaps the host
+/// and keeps `/distributions/<file>`. Public redistributors (Tencent, Huawei
+/// Cloud, …) flatten the tree to `<base>/<file>` instead, so the flattened form
+/// is offered as a second mirror candidate. Without it a 404 on the first form
+/// falls silently through to the official host — exactly the host a mirror is
+/// configured to avoid.
+fn candidates(mirror: Option<&str>, official: &str, strict: bool) -> Vec<String> {
+    let mut urls = crate::config::global::candidate_urls(mirror, official, strict);
+
+    let Some(base) = mirror.map(str::trim).filter(|base| !base.is_empty()) else {
+        return urls;
+    };
+    let Some(file) = official.rsplit('/').next().filter(|file| !file.is_empty()) else {
+        return urls;
+    };
+
+    let flat = format!("{}/{}", base.trim_end_matches('/'), file);
+    if !urls.iter().any(|url| url == &flat) {
+        // The path-preserving form stays first; flattening is the fallback.
+        urls.insert(1.min(urls.len()), flat);
+    }
+    urls
+}
+
+/// True when `url` points at the configured mirror rather than the official host.
+fn is_mirror_url(mirror: Option<&str>, url: &str) -> bool {
+    mirror
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+        .is_some_and(|base| url.starts_with(base.trim_end_matches('/')))
 }
 
 /// Parses a Gradle `.sha256` sidecar (`<hex>` or `<hex>  <file>`).
@@ -269,6 +317,66 @@ mod tests {
         assert!(parse_checksum(hex).is_ok());
         assert!(parse_checksum(&format!("{hex}  gradle-9.9.3-bin.zip")).is_ok());
         assert!(parse_checksum(&format!("{hex}\n")).is_ok());
+    }
+
+    #[test]
+    fn mirror_candidates_include_the_flattened_layout() {
+        let official = distribution_url("9.9.3");
+        let urls = candidates(Some("https://mirror.example.com/gradle"), &official, false);
+
+        assert_eq!(
+            urls,
+            vec![
+                // host swap, official path preserved (corporate mirrors)
+                "https://mirror.example.com/gradle/distributions/gradle-9.9.3-bin.zip".to_string(),
+                // flattened layout (Tencent, Huawei Cloud, …)
+                "https://mirror.example.com/gradle/gradle-9.9.3-bin.zip".to_string(),
+                official,
+            ]
+        );
+    }
+
+    #[test]
+    fn strict_mirrors_never_fall_back_to_the_official_host() {
+        let official = distribution_url("9.9.3");
+        let urls = candidates(Some("https://mirror.example.com/gradle"), &official, true);
+
+        assert_eq!(urls.len(), 2);
+        assert!(
+            urls.iter()
+                .all(|url| url.starts_with("https://mirror.example.com"))
+        );
+    }
+
+    #[test]
+    fn plain_https_mirrors_get_one_rewritten_candidate() {
+        // A base with no path component keeps the official path, and the
+        // flattened form differs only by dropping `/distributions`.
+        let official = distribution_url("9.9.3");
+        let urls = candidates(Some("https://cache.example.com"), &official, false);
+        assert_eq!(
+            urls[0],
+            "https://cache.example.com/distributions/gradle-9.9.3-bin.zip"
+        );
+        assert_eq!(urls[1], "https://cache.example.com/gradle-9.9.3-bin.zip");
+        assert_eq!(urls[2], official);
+    }
+
+    #[test]
+    fn without_a_mirror_only_the_official_host_is_used() {
+        let official = distribution_url("9.9.3");
+        assert_eq!(candidates(None, &official, false), vec![official]);
+    }
+
+    #[test]
+    fn mirror_urls_are_recognised_for_fallback_reporting() {
+        let mirror = Some("https://mirror.example.com/gradle");
+        assert!(is_mirror_url(
+            mirror,
+            "https://mirror.example.com/gradle/gradle-9.9.3-bin.zip"
+        ));
+        assert!(!is_mirror_url(mirror, &distribution_url("9.9.3")));
+        assert!(!is_mirror_url(None, "https://mirror.example.com/x"));
     }
 
     #[test]

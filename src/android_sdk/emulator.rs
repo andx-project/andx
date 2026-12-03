@@ -193,10 +193,23 @@ pub fn start(
         command.arg("-no-window");
     }
 
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    // Keep the emulator's output: discarding it turns "exits with 127" (a
+    // missing shared library, usually) into an unexplainable failure.
+    let log_path = std::env::temp_dir().join(format!("andx-emulator-{name}.log"));
+    command.stdin(std::process::Stdio::null());
+    match (
+        std::fs::File::create(&log_path),
+        std::fs::File::create(&log_path),
+    ) {
+        (Ok(out), Ok(err)) => {
+            command.stdout(std::process::Stdio::from(out));
+            command.stderr(std::process::Stdio::from(err));
+        }
+        _ => {
+            command.stdout(std::process::Stdio::null());
+            command.stderr(std::process::Stdio::null());
+        }
+    }
     for (key, value) in sdk.root.env_pairs(java_home, android_user_home) {
         command.env(key, value);
     }
@@ -216,9 +229,17 @@ pub fn start(
         .map_err(|err| Error::device("emulator process error").caused_by(err))?
         && !status.success()
     {
+        let detail = std::fs::read_to_string(&log_path)
+            .map(|text| tail(&text, 8))
+            .unwrap_or_default();
+        let why = if detail.is_empty() {
+            format!("exit status: {status}")
+        } else {
+            format!("exit status: {status}\n{detail}")
+        };
         return Err(Error::device("the emulator exited immediately")
-            .why(format!("exit status: {status}"))
-            .hint("run the emulator manually to see its output"));
+            .why(why)
+            .hint(format!("emulator output: {}", log_path.display())));
     }
 
     let serial = wait_for_emulator_serial(adb_bin, timeout)?;
