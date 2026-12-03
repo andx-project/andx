@@ -122,9 +122,11 @@ hello/
 | `kotlin.version`（可选） | libs.versions.toml `kotlin` + buildscript classpath |
 | `compose.enabled` | 是否加入 compose 插件与依赖 |
 | `mirror.maven` | settings.gradle.kts 仓库列表 |
-| `[signing]` | app/build.gradle.kts `signingConfigs` + `buildTypes.release` |
+| `[signing]` | app/build.gradle.kts `signingConfigs` + `buildTypes.release`（`store_file` 相对项目根，生成为 `rootProject.file(...)`；密码走 `System.getenv`） |
 
-**冲突规则**：andx.toml 是事实源，但**只管辖受管区域**。生成文件中由 andx 维护的片段用 `// andx:managed-begin` / `// andx:managed-end` 注释标记（版本号、SDK levels、signing、仓库列表等映射内容）；`dependencies` 块与其余内容由用户拥有，andx 永不重写。受管区域内附 `// andx:managed-hash: <sha256[:16]>` 注释记录规范化内容的哈希，用于检测用户手改与模板漂移。`andx build` 检测到受管区域与 andx.toml 不一致时，报错并提示运行 `andx init --sync`；`--sync` 只重写受管区域，重写前备份原文件。
+**冲突规则**：andx.toml 是事实源，但**只管辖受管区域**。生成文件中由 andx 维护的片段用 `// andx:managed-begin` / `// andx:managed-end` 注释标记（版本号、SDK levels、signing、仓库列表等映射内容）；`dependencies` 块与其余内容由用户拥有，andx 永不重写。漂移检测不使用哈希注释：受管区域的渲染是 `andx.toml` 的纯函数，`project::managed_drift()` 在构建时重新渲染并与磁盘内容逐字比对（只读，不写文件），因此用户区域的手改不会被误判。`andx build` 发现不一致时报错并提示运行 `andx init --sync`（v0.1.1 起生效）；`--sync` 只重写受管区域，重写前备份原文件（`*.andx-bak`）。
+
+> 已知缺口：若 `managed-begin/end` 标记被人工删除，`sync` 与漂移检测都会变成 no-op，andx 无法发现该文件已脱离管理。
 
 ## 5. Lockfile 决策
 

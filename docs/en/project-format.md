@@ -122,9 +122,11 @@ hello/
 | `kotlin.version` (optional) | libs.versions.toml `kotlin` + buildscript classpath |
 | `compose.enabled` | whether compose plugin & deps are added |
 | `mirror.maven` | settings.gradle.kts repository list |
-| `[signing]` | app/build.gradle.kts `signingConfigs` + `buildTypes.release` |
+| `[signing]` | app/build.gradle.kts `signingConfigs` + `buildTypes.release` (`store_file` is root-relative and emitted as `rootProject.file(...)`; passwords go through `System.getenv`) |
 
-**Conflict rule**: andx.toml is the source of truth, but **only over managed regions**. Fragments maintained by andx in generated files are wrapped in `// andx:managed-begin` / `// andx:managed-end` comments (versions, SDK levels, signing, repository lists, and other mapped content); the `dependencies` block and everything else belong to the user and are never rewritten by andx. Each managed region carries a `// andx:managed-hash: <sha256[:16]>` comment recording the hash of its canonical content, used to detect user edits and template drift. When `andx build` detects a managed region out of sync with andx.toml, it errors and suggests `andx init --sync`; `--sync` rewrites only managed regions and backs up the original file first.
+**Conflict rule**: andx.toml is the source of truth, but **only over managed regions**. Fragments maintained by andx in generated files are wrapped in `// andx:managed-begin` / `// andx:managed-end` comments (versions, SDK levels, signing, repository lists, and other mapped content); the `dependencies` block and everything else belong to the user and are never rewritten by andx. Drift detection uses no hash comment: a managed region is a pure function of `andx.toml`, so `project::managed_drift()` re-renders it at build time and compares it character by character with what is on disk (read-only), which means edits outside managed regions are never mistaken for drift. When `andx build` finds a difference it errors and suggests `andx init --sync` (enforced since v0.1.1); `--sync` rewrites only managed regions and backs up the original file (`*.andx-bak`) first.
+
+> Known gap: if the `managed-begin/end` markers are deleted by hand, both `sync` and drift detection become no-ops, so andx cannot tell that the file has left managed control.
 
 ## 5. Lockfile Decision
 

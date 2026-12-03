@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已实现并发布 v0.1.0；发布路径于 v0.1.1 加固（2026-12-03）
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -14,7 +14,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 
 **执行纪律**：前序阶段未验收不得提前实现后续功能；MVP 只围绕一条路径：`andx init hello && cd hello && andx run`。
 
-## 2. Phase 0 — 研究与设计（当前）
+## 2. Phase 0 — 研究与设计（已完成）
 
 已完成：
 
@@ -96,13 +96,13 @@ Phase 3  可复现性、lockfile、依赖 UX
 | 6 JDK | ✅ | 检测（JAVA_HOME/PATH/常见路径/andx）+ Adoptium 原子安装 |
 | 7 SDK | ✅ | cmdline-tools 引导（sha1 校验）、license 预写、组件安装、`android sdk`/`sdkmanager` 双路径 |
 | 8 Gradle+模板 | ✅ | 分发校验（sidecar sha256）、受管区域模板、wrapper 生成 |
-| 9 `andx build` | ✅ | 端到端产出 `app-debug.apk`（12.8 MB） |
+| 9 `andx build` | ✅ | 端到端产出 `app-debug.apk`（12.8 MB）；`--release` 已实测：临时 keystore → `app-release.apk` → `apksigner verify` 通过（v2 签名，证书 DN 与 keystore 一致） |
 | 10 `andx run` | ✅ | **已在真实模拟器上端到端验证**：install → aapt 解析 launcher → am start，截图确认 "Hello, andx!" 渲染 |
 | 11 `andx emulator` | ✅ | **已实测**：create（自动装 system-image）、start（KVM、48s 引导完成、无显示时自动 `-no-window`） |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS 输出与 TARGET.md §6 一致 |
-| 12 测试 | ✅ | 191 个单元测试 + 14 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
+| 12 测试 | ✅ | 205 个单元测试 + 16 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
 | 13 容器 e2e | ✅ | podman 干净 Debian 容器内跑通完整路径（6m25s）：静态二进制 → doctor 可行动报错 → init → SDK 引导（cmdline-tools + platform 37.2 + build-tools）→ `BUILD SUCCESSFUL` → APK 12834668 字节。脚本支持 `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` 适配镜像站 |
-| 14 发布管道 | ✅ | **musl 静态二进制已实际构建**（6.8 MB，`statically linked`），`scripts/install.sh` 用该产物实测安装成功；`.github/workflows/release.yml` 拒绝非静态产物 |
+| 14 发布管道 | ✅ | **已实际发布 v0.1.0**：GitHub Actions 构建 x86_64 + aarch64 静态 musl 二进制（7,297,608 / 6,970,960 字节）并附 `.sha256`；README 的 `curl \| sh` 一行命令实测安装成功，随后从零 `~/.andx` 冷启动 `andx init hello` + `andx build` 产出 12,834,668 字节 APK |
 
 ### 已知限制（诚实记录）
 
@@ -144,6 +144,43 @@ BUILD SUCCESSFUL in 4m 14s
 
 退出码实测：`doctor`=0、`run`（无设备）=1、`build --release`（未配签名）=1、非项目目录 `build`=1。
 
+### v0.1.1 发布路径加固（2026-12-03）
+
+v0.1.0 发布后首次用真实 keystore 跑 `andx build --release`，暴露了三个连在一起的缺陷——**签名配置存在，构建却报成功，产物是未签名 APK**：
+
+| 缺陷 | 现象 | 修复 |
+|---|---|---|
+| 受管区域漂移未检测 | `andx init` 之后才加 `[signing]`，`app/build.gradle.kts` 里根本没有 `signingConfigs`，`andx build` 照常构建 | `project::managed_drift()` 只读比对受管区域与 `andx.toml`；`andx build` 发现漂移即报错并提示 `andx init --sync`（project-format.md §4 的既定要求，此前未实现） |
+| 未签名 APK 被视为成功 | `locate_apk` 扫到 `app-release-unsigned.apk` 就返回，`--release` 打印 `✓ built ...-unsigned.apk` 且退出码 0 | release 构建跳过 `-unsigned.apk`，只找到未签名产物时报 `BuildError` 并说明原因 |
+| keystore 路径按 `app/` 解析 | 按文档把 `store_file` 写成相对项目根的路径，构建失败：`Keystore file '.../app/release.keystore' not found` | 生成的 `signingConfig` 改用 `rootProject.file(...)`，锚定项目根 |
+
+顺带修掉的体验问题：
+
+- `[signing]` 的 keystore 缺失、密码环境变量未设置，原先都会落到 Gradle 堆栈末尾；现在构建前就给出四段式错误（含 `export ...` 的具体命令）。
+- `andx sdk install 37.2` 原本按 API 号推导出 `build-tools;37.0.0`，而 `andx build` 用的是 AGP 自己的 `36.0.0`，导致 AGP 事后又下一遍；现在两处共用 `package::build_packages_for()`，`sdk install` 也装 36.0.0 并在输出里说明。
+
+验收证据：
+
+```text
+$ andx build --release          # 受管区域过期
+✗ the project files are out of date with andx.toml
+  Next step: andx init --sync
+[exit 1]
+
+$ andx init --sync && andx build --release
+✓ built .../app-release.apk
+[exit 0]
+
+$ apksigner verify --print-certs app-release.apk
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Signer #1 certificate DN: CN=andx Test, O=andx, C=CN
+```
+
+测试：205 单元 + 16 CLI（新增漂移检测、未签名产物拒绝、keystore/密码缺失、`sdk install` 与 `build` 包集一致性等用例）。
+
+**已知残留**：受管区域的 `managed-begin/end` 标记若被人工删除，`andx` 既无法比对也无法修复（`sync` 对无标记文件是 no-op）；该场景尚未处理。
+
 ### MVP 验收标准（干净 Linux 机器，无需 Android Studio）
 
 ```bash
@@ -157,12 +194,16 @@ andx run           # 安装并启动
 
 ## 4. Phase 2 — 管理深化
 
-- `andx sdk update` / `uninstall`、`andx jdk uninstall`
-- 镜像回退、SOCKS5 完善、`--json` 结构化输出
-- `andx init .` 导入已有项目（逆向生成 andx.toml）
-- `andx cache clean`
-- wrapper dists 预置（避免 `./gradlew` 重复下载）
-- 兼容矩阵在线元数据（替代 Phase 1 硬编码，评审结论 16）
+状态标注（2026-12-03 核对，避免重复实现）：
+
+- ✅ 已在 Phase 1 交付：`andx sdk update`、`andx jdk uninstall`、镜像主机替换与回退（含 `strict_mirror`）、SOCKS5 代理解析
+- ⬜ `andx sdk uninstall`（删除指定 platform / build-tools）
+- ⬜ `andx cache clean`（清空 `cache/`、`downloads/`、`tmp/`，保留工具链）
+- ⬜ `andx init .` 导入已有项目（逆向生成 andx.toml）
+- ⬜ wrapper dists 预置（避免 `./gradlew` 重复下载）
+- ⬜ `--json` 结构化输出（错误与查询类命令）
+- ⬜ 兼容矩阵在线元数据（替代 Phase 1 硬编码，评审结论 16）
+- ⬜ 真实企业代理环境验证（当前只有本地 mock server 覆盖）
 
 ## 5. Phase 3 — 可复现性与依赖 UX
 

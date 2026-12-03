@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02)
+> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.0; the release path was hardened in v0.1.1 (2026-12-03)
 > Related docs: all docs/
 
 ## 1. Phase Overview
@@ -14,7 +14,7 @@ Phase 3  Reproducibility, lockfile, dependency UX
 
 **Discipline**: later-phase features are not implemented before earlier phases are accepted; the MVP revolves around one path: `andx init hello && cd hello && andx run`.
 
-## 2. Phase 0 — Research & Design (current)
+## 2. Phase 0 — Research & Design (done)
 
 Done:
 
@@ -96,13 +96,13 @@ Dependencies (parallelism allowed): steps 2-5 are mutually independent and can r
 | 6 JDK | ✅ | detection (JAVA_HOME/PATH/common/andx) + Adoptium atomic install |
 | 7 SDK | ✅ | cmdline-tools bootstrap (sha1), license pre-write, component install, `android sdk`/`sdkmanager` dual path |
 | 8 Gradle + template | ✅ | distribution verification (sidecar sha256), managed-region template, wrapper generation |
-| 9 `andx build` | ✅ | end-to-end `app-debug.apk` (12.8 MB) |
+| 9 `andx build` | ✅ | end-to-end `app-debug.apk` (12.8 MB); `--release` measured too: temporary keystore → `app-release.apk` → `apksigner verify` passes (v2 scheme, certificate DN matches the keystore) |
 | 10 `andx run` | ✅ | **verified end-to-end on a real emulator**: install → aapt launcher resolution → am start, screenshot confirms "Hello, andx!" renders |
 | 11 `andx emulator` | ✅ | **measured**: create (auto-installs the system image), start (KVM, booted in 48 s, automatic `-no-window` when headless) |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS output matches TARGET.md §6 |
-| 12 tests | ✅ | 191 unit tests + 14 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
+| 12 tests | ✅ | 205 unit tests + 16 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
 | 13 container e2e | ✅ | full path executed in a clean Debian container on podman (6m25s): static binary → actionable doctor failure → init → SDK bootstrap (cmdline-tools + platform 37.2 + build-tools) → `BUILD SUCCESSFUL` → 12,834,668-byte APK. The script supports `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` for registry mirrors |
-| 14 release pipeline | ✅ | **the musl static binary was actually built** (6.8 MB, `statically linked`) and `scripts/install.sh` installed it successfully; the release workflow rejects non-static artifacts |
+| 14 release pipeline | ✅ | **v0.1.0 is published**: GitHub Actions builds x86_64 and aarch64 static musl binaries (7,297,608 / 6,970,960 bytes) with `.sha256` sidecars; the README one-liner installed it for real, then a cold `andx init hello` + `andx build` in a fresh `~/.andx` produced a 12,834,668-byte APK |
 
 ### Known limitations (recorded honestly)
 
@@ -144,6 +144,43 @@ BUILD SUCCESSFUL in 4m 14s
 
 Measured exit codes: `doctor`=0, `run` (no device)=1, `build --release` (unsigned)=1, `build` outside a project=1.
 
+### v0.1.1 release-path hardening (2026-12-03)
+
+The first `andx build --release` with a real keystore — after v0.1.0 shipped — exposed three connected defects: **signing was configured, the build reported success, and the artifact was unsigned**.
+
+| Defect | Symptom | Fix |
+|---|---|---|
+| managed-region drift undetected | `[signing]` added after `andx init` never reached `app/build.gradle.kts` — no `signingConfigs` at all — yet `andx build` ran normally | `project::managed_drift()` compares managed regions against `andx.toml` read-only; `andx build` now errors and points at `andx init --sync` (the requirement in project-format.md §4, previously unimplemented) |
+| unsigned APK counted as success | `locate_apk` returned `app-release-unsigned.apk`, so `--release` printed `✓ built ...-unsigned.apk` with exit code 0 | release builds skip `-unsigned.apk`; finding only an unsigned artifact raises a `BuildError` that explains the cause |
+| keystore path resolved against `app/` | a documented root-relative `store_file` failed with `Keystore file '.../app/release.keystore' not found` | the generated `signingConfig` uses `rootProject.file(...)` to anchor at the project root |
+
+Also fixed while in there:
+
+- a missing keystore or unset password variable used to surface as the tail of a Gradle stack trace; both now fail before Gradle with the four-part error and the exact `export ...` command.
+- `andx sdk install 37.2` derived `build-tools;37.0.0` from the API level while `andx build` used AGP's `36.0.0`, so AGP downloaded its own afterwards; both now share `package::build_packages_for()`, `sdk install` picks 36.0.0 and says so.
+
+Evidence:
+
+```text
+$ andx build --release          # stale managed region
+✗ the project files are out of date with andx.toml
+  Next step: andx init --sync
+[exit 1]
+
+$ andx init --sync && andx build --release
+✓ built .../app-release.apk
+[exit 0]
+
+$ apksigner verify --print-certs app-release.apk
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Signer #1 certificate DN: CN=andx Test, O=andx, C=CN
+```
+
+Tests: 205 unit + 16 CLI (new cases for drift detection, unsigned-artifact rejection, missing keystore/password, and `sdk install` agreeing with `build`).
+
+**Known gap**: if the `managed-begin/end` markers are deleted by hand, andx can neither detect nor repair the region (`sync` is a no-op without markers). Not handled yet.
+
 ### MVP Acceptance (clean Linux machine, no Android Studio)
 
 ```bash
@@ -157,12 +194,16 @@ andx run           # installs and launches
 
 ## 4. Phase 2 — Management Depth
 
-- `andx sdk update` / `uninstall`, `andx jdk uninstall`
-- mirror fallback, SOCKS5 polish, `--json` structured output
-- `andx init .` project import (reverse-generate andx.toml)
-- `andx cache clean`
-- wrapper dists pre-seeding (avoid duplicate `./gradlew` downloads)
-- online compatibility-matrix metadata (replacing the Phase 1 hardcoding, review conclusion 16)
+Status check (2026-12-03) so nothing gets rebuilt twice:
+
+- ✅ Already delivered in Phase 1: `andx sdk update`, `andx jdk uninstall`, mirror host rewriting with fallback (including `strict_mirror`), SOCKS5 proxy parsing
+- ⬜ `andx sdk uninstall` (remove a specific platform / build-tools)
+- ⬜ `andx cache clean` (clear `cache/`, `downloads/`, `tmp/` but keep toolchains)
+- ⬜ `andx init .` project import (reverse-generate andx.toml)
+- ⬜ wrapper dists pre-seeding (avoid duplicate `./gradlew` downloads)
+- ⬜ `--json` structured output (errors and query commands)
+- ⬜ online compatibility-matrix metadata (replacing the Phase 1 hardcoding, review conclusion 16)
+- ⬜ real corporate-proxy verification (currently only a local mock server)
 
 ## 5. Phase 3 — Reproducibility & Dependency UX
 

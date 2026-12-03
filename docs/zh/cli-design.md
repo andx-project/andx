@@ -23,7 +23,7 @@ andx
 ├── info               打印 andx 版本、缓存目录、配置来源
 ├── sdk
 │   ├── list           列出已安装/可用 SDK 组件
-│   ├── install <api>  安装 platform、build-tools、platform-tools
+│   ├── install <api>  安装 platform、build-tools、platform-tools（build-tools 取 AGP 默认版本，非 `<api>.0.0`）
 │   ├── update         更新已安装组件
 │   └── doctor         SDK 完整性检查（licenses、关键组件）
 ├── jdk

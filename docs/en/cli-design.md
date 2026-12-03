@@ -23,7 +23,7 @@ andx
 ├── info               Print andx version, cache directory, config sources
 ├── sdk
 │   ├── list           List installed/available SDK components
-│   ├── install <api>  Install platform, build-tools, platform-tools
+│   ├── install <api>  Install platform, build-tools, platform-tools (build-tools is AGP's default revision, not `<api>.0.0`)
 │   ├── update         Update installed components
 │   └── doctor         SDK integrity check (licenses, key components)
 ├── jdk
