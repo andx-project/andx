@@ -1,0 +1,74 @@
+name: cold-e2e
+
+# The acceptance path from TARGET.md on a machine that has no Android SDK, no
+# Gradle and no Android Studio: build the static binary, then run
+# doctor → init → build inside a clean Debian container with *no* cache mounts,
+# so every toolchain artifact is downloaded from scratch.
+#
+# `andx run` needs /dev/kvm, which GitHub's hosted runners do not expose; the
+# script detects that, says so, and skips the step instead of pretending. The
+# emulator path is covered on a KVM host (see docs/assets/run-emulator.png).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/**"
+      - "docker/**"
+      - ".github/workflows/cold-e2e.yml"
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cold-e2e
+
+      # No ANDX_E2E_CACHE_DIR / ANDX_E2E_GRADLE_HOME on purpose: a mounted
+      # cache would hide download, checksum and extraction failures.
+      - name: Cold container acceptance path
+        run: |
+          set -o pipefail
+          scripts/e2e-container.sh 2>&1 | tee /tmp/e2e.log
+        env:
+          ANDX_CONTAINER_ENGINE: docker
+          ANDX_BASE_IMAGE: debian:trixie-slim
+
+      # The raw log needs authentication to read; these notices make the key
+      # facts visible on the public check run.
+      - name: Report the outcome
+        if: always()
+        run: |
+          report() {
+            if line=$(grep -m1 -F "$1" /tmp/e2e.log 2>/dev/null); then
+              echo "::notice title=cold-e2e::${line}"
+            else
+              echo "::warning title=cold-e2e::missing marker: $1"
+            fi
+          }
+          report "statically linked"
+          report "Gradle wrapper generated"
+          report "command-line tools installed"
+          report "BUILD SUCCESSFUL"
+          report "app-debug.apk"
+          report "e2e passed"
+          report "the run step will be skipped"

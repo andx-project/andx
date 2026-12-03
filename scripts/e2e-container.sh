@@ -86,7 +86,7 @@ run_step=1
 if [ "${ANDX_E2E_SKIP_RUN:-0}" = "1" ]; then
     run_step=0
     echo "==> ANDX_E2E_SKIP_RUN=1: the run step will be skipped"
-elif [ -e /dev/kvm ]; then
+elif [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     kvm_args="--device /dev/kvm"
     echo "==> KVM detected: the run step will be executed"
 else
