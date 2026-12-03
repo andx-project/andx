@@ -456,7 +456,7 @@ impl Downloader {
         let response = http_request.send().map_err(|err| Retryable {
             error: Error::network(format!("failed to download {}", request.label))
                 .why(err.to_string())
-                .hint("check your network and proxy settings")
+                .hint("check your network and proxy settings, or set [mirror] in ~/.andx/state/config.toml")
                 .caused_by(err),
             retryable: true,
         })?;
@@ -567,7 +567,7 @@ impl Downloader {
                     if attempt > self.retries {
                         return Err(Error::network(format!("failed to fetch {url}"))
                             .why(err.to_string())
-                            .hint("check your network and proxy settings")
+                            .hint("check your network and proxy settings, or set [mirror] in ~/.andx/state/config.toml")
                             .caused_by(err));
                     }
                     std::thread::sleep(Duration::from_secs(1_u64 << (attempt - 1).min(4)));

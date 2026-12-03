@@ -207,7 +207,13 @@ pub fn generate_wrapper(
     let mut spec = CommandSpec::new(gradle_bin)
         .current_dir(project_dir)
         .arg("wrapper")
-        .args(["--gradle-version", version, "--distribution-type", "bin"]);
+        .args(["--gradle-version", version, "--distribution-type", "bin"])
+        // andx already downloaded this distribution and verified its sha256, so
+        // Gradle's own URL validation is redundant — and it is fragile: it
+        // re-resolves services.gradle.org (which redirects to GitHub) inside a
+        // fresh JVM, which fails on networks where andx's downloader still
+        // succeeds (measured in the cold container e2e).
+        .arg("--no-validate-url");
 
     for (key, value) in env {
         spec = spec.env(key.clone(), value.clone());
@@ -217,7 +223,7 @@ pub fn generate_wrapper(
     if !output.succeeded() {
         return Err(Error::build("failed to generate the Gradle wrapper")
             .why(tail(&output.combined(), 10))
-            .hint("run andx init --sync"));
+            .hint("run again with --verbose to see the full Gradle output"));
     }
 
     let wrapper = project_dir.join("gradlew");

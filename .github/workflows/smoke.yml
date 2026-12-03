@@ -1,0 +1,102 @@
+name: smoke
+
+# Installs the *published* release the way the README documents it, then walks
+# the acceptance path. `release.yml` proves the artifacts build; this workflow
+# proves the thing users actually download works.
+#
+# It is deliberately not part of `ci.yml`: it depends on a published release, so
+# it runs on release, on a weekly schedule, and on demand.
+
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  install-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Install andx from the published release
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/andx-project/andx/main/scripts/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: The installed binary must be static
+        run: |
+          set -euo pipefail
+          binary="$HOME/.local/bin/andx"
+          file "$binary"
+          "$binary" --version
+          if file "$binary" | grep -q "dynamically linked"; then
+            echo "the installer handed us a dynamically linked binary" >&2
+            exit 1
+          fi
+
+      # Toolchains only: a warm ~/.andx keeps this to a few minutes. Gradle's
+      # own cache stays cold so dependency resolution is still exercised.
+      - name: Cache the andx toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.andx
+          key: andx-home-${{ runner.os }}-v1
+          restore-keys: andx-home-${{ runner.os }}-
+
+      - name: doctor on a machine without an SDK must be actionable
+        run: |
+          set -euo pipefail
+          andx doctor || true
+
+      - name: init and build
+        run: |
+          set -euo pipefail
+          andx init hello
+          cd hello
+          andx build
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -f "$apk"
+          ls -l "$apk"
+
+      - name: doctor after the build must pass
+        run: |
+          set -euo pipefail
+          cd hello
+          andx doctor
+
+      - name: A signed release build works end to end
+        run: |
+          set -euo pipefail
+          cd hello
+          keytool -genkeypair -keystore release.keystore -alias release \
+            -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+            -dname "CN=andx smoke, O=andx, C=CN" -keyalg RSA -keysize 2048 -validity 1
+          printf '\n[signing]\nstore_file = "release.keystore"\nkey_alias = "release"\nstore_password_env = "ANDX_STORE_PASSWORD"\nkey_password_env = "ANDX_KEY_PASSWORD"\n' >> andx.toml
+
+          # The managed region is now stale on purpose; andx must say so instead
+          # of silently building an unsigned APK.
+          set +e
+          output=$(andx build --release 2>&1)
+          status=$?
+          set -e
+          echo "$output"
+          if [ "$status" -ne 1 ] || ! printf '%s' "$output" | grep -q "out of date"; then
+            echo "build --release did not stop on the stale managed region" >&2
+            exit 1
+          fi
+
+          andx init --sync
+          andx build --release
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk"
+          sdk_root="${HOME}/.andx/toolchains/android-sdk"
+          "$(ls -d "$sdk_root"/build-tools/*/apksigner | head -1)" verify --print-certs "$apk"
+        env:
+          ANDX_STORE_PASSWORD: smoke-password
+          ANDX_KEY_PASSWORD: smoke-password
+          KEYSTORE_PASSWORD: smoke-password

@@ -64,11 +64,16 @@ fi
 # container still has no SDK, no Gradle installation and no user config.
 #   ANDX_E2E_CACHE_DIR   -> andx's verified download cache (skips re-downloads)
 #   ANDX_E2E_GRADLE_HOME -> warm Gradle user home (skips Maven re-downloads)
+#   ANDX_E2E_CONFIG      -> a config.toml with [mirror]/[proxy] for constrained networks
 extra_mounts=""
 extra_env=""
 if [ -n "${ANDX_E2E_CACHE_DIR:-}" ]; then
     extra_mounts="$extra_mounts -v ${ANDX_E2E_CACHE_DIR}:/home/andx/cache"
     echo "==> mounting the download cache: $ANDX_E2E_CACHE_DIR"
+fi
+if [ -n "${ANDX_E2E_CONFIG:-}" ]; then
+    extra_mounts="$extra_mounts -v ${ANDX_E2E_CONFIG}:/home/andx/state/config.toml:ro"
+    echo "==> mounting the global config: $ANDX_E2E_CONFIG"
 fi
 if [ -n "${ANDX_E2E_GRADLE_HOME:-}" ]; then
     extra_mounts="$extra_mounts -v ${ANDX_E2E_GRADLE_HOME}:/home/andx/gradle-home"
