@@ -132,8 +132,17 @@ jobs:
           andx build --release
           apk=app/build/outputs/apk/release/app-release.apk
           test -f "$apk"
-          sdk_root="${HOME}/.andx/toolchains/android-sdk"
-          "$(ls -d "$sdk_root"/build-tools/*/apksigner | head -1)" verify --print-certs "$apk"
+          # andx prefers an environment-provided SDK (present on GitHub runners)
+          # over its managed one, so verify with the same SDK selection rule.
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-${HOME}/.andx/toolchains/android-sdk}}"
+          apksigner=$(ls -1 "$sdk_root"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$apksigner" ]; then
+            echo "no apksigner found under $sdk_root/build-tools" >&2
+            exit 1
+          fi
+          echo "using $apksigner"
+          "$apksigner" verify --print-certs "$apk"
+          echo "::notice::v${ANDX_VERSION} produced a release APK that apksigner verifies"
         env:
           ANDX_STORE_PASSWORD: smoke-password
           ANDX_KEY_PASSWORD: smoke-password
