@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.1, including the release-path hardening; the sync boundary closure is on main (v0.1.2 pending)
+> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.2, including the release-path hardening and the sync boundary closure
 > Related docs: all docs/
 
 ## 1. Phase Overview
