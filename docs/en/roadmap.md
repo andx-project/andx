@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.0; the release-path hardening is on main (v0.1.1 pending)
+> Status: Phase 0 review approved (2026-12-02); Phase 1 is implemented and released as v0.1.1, including the release-path hardening
 > Related docs: all docs/
 
 ## 1. Phase Overview

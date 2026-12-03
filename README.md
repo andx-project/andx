@@ -132,7 +132,7 @@ CC_x86_64_unknown_linux_musl=<musl-gcc> cargo build --release --target x86_64-un
 ## Status
 
 Phase 1 (MVP) is implemented, verified end to end on Linux x86_64 and published
-as [`v0.1.0`](https://github.com/andx-project/andx/releases/tag/v0.1.0):
+as [`v0.1.1`](https://github.com/andx-project/andx/releases/tag/v0.1.1):
 
 ```bash
 andx doctor → andx init hello → andx build → andx run
@@ -144,6 +144,6 @@ andx doctor → andx init hello → andx build → andx run
 ![andx run on the emulator](docs/assets/run-emulator.png) The static musl binary and
 `scripts/install.sh` were verified together. Release builds are gated by a real
 `apksigner verify` from build-tools: a build that produces an unsigned APK fails
-instead of reporting success (on main, pending v0.1.1). See
+instead of reporting success. See
 [roadmap.md](docs/zh/roadmap.md) for the status table and remaining limitations
 (macOS/Windows are unverified; a real corporate proxy was not tested).
