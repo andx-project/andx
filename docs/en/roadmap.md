@@ -100,7 +100,7 @@ Dependencies (parallelism allowed): steps 2-5 are mutually independent and can r
 | 10 `andx run` | ✅ | **verified end-to-end on a real emulator**: install → aapt launcher resolution → am start, screenshot confirms "Hello, andx!" renders |
 | 11 `andx emulator` | ✅ | **measured**: create (auto-installs the system image), start (KVM, booted in 48 s, automatic `-no-window` when headless) |
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS output matches TARGET.md §6 |
-| 12 tests | ✅ | 223 unit tests + 19 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
+| 12 tests | ✅ | 224 unit tests + 19 CLI integration tests (`tests/cli.rs`, isolated `ANDX_HOME`/`HOME`) |
 | 13 container e2e | ✅ | full path executed in a clean Debian container on podman (6m25s): static binary → actionable doctor failure → init → SDK bootstrap (cmdline-tools + platform 37.2 + build-tools) → `BUILD SUCCESSFUL` → 12,834,668-byte APK. The script supports `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` for registry mirrors |; **now part of CI**: the `cold-e2e` workflow re-runs `doctor → init → build` in a cache-free Debian container on every relevant push, weekly, and on demand (GitHub runners have no usable KVM, so the `run` step is skipped explicitly); first run passed in 2026-12-03 in under five minutes
 | 14 release pipeline | ✅ | **v0.1.0 is published**: GitHub Actions builds x86_64 and aarch64 static musl binaries (7,297,608 / 6,970,960 bytes) with `.sha256` sidecars; the README one-liner installed it for real, then a cold `andx init hello` + `andx build` in a fresh `~/.andx` produced a 12,834,668-byte APK |
 
@@ -221,7 +221,7 @@ $ grep okhttp app/build.gradle.kts
     implementation("com.squareup.okhttp3:okhttp:5.0.0")   # user dependency kept
 ```
 
-Tests: 223 unit + 19 CLI (new cases for "build fails on a deleted managed file", "build fails on deleted markers", "sync restores a deleted file", and "sync restores markers and keeps dependencies").
+Tests: 224 unit + 19 CLI (new cases for "build fails on a deleted managed file", "build fails on deleted markers", "sync restores a deleted file", and "sync restores markers and keeps dependencies").
 
 ### MVP Acceptance (clean Linux machine, no Android Studio)
 

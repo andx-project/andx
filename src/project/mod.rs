@@ -604,11 +604,17 @@ fn rebuilt_file(relative: &str, existing: &str, manifest: &AndxManifest) -> Opti
 }
 
 /// Byte span of the `dependencies { ... }` block, closing brace included.
+///
+/// The block ends at the first brace in column 0, which is how the template
+/// (and Kotlin DSL by convention) closes it. Matching on `"\n}\n"` instead would
+/// fail on a file whose last line has no trailing newline, and the caller would
+/// then drop the user's dependencies.
 fn dependencies_span(text: &str) -> Option<(usize, usize)> {
     let needle = "dependencies {";
     let start = text.find(needle)?;
-    let offset = text[start + needle.len()..].find("\n}\n")?;
-    Some((start, start + needle.len() + offset + "\n}\n".len()))
+    let rest = &text[start + needle.len()..];
+    let end = rest.find("\n}").map_or(rest.len(), |offset| offset + 2);
+    Some((start, start + needle.len() + end))
 }
 
 /// Extracts the inner body of a managed region from rendered text.
@@ -993,5 +999,22 @@ dependencies {\n    implementation(\"user:lib:1.0\")\n}\n";
             .join("\n");
         stripped.push('\n');
         stripped
+    }
+
+    #[test]
+    fn marker_rebuild_keeps_dependencies_without_a_trailing_newline() {
+        // An editor that strips the final newline must not cost the user their
+        // dependencies: the block is located by its closing brace, not by "\n}\n".
+        let m = manifest("hello");
+        let existing = "plugins {\n    alias(libs.plugins.android.application)\n}\n\ndependencies {\n    implementation(\"user:lib:1.0\")\n}";
+        let rebuilt = rebuilt_file("app/build.gradle.kts", existing, &m).expect("rebuilt");
+        assert!(
+            rebuilt.contains("implementation(\"user:lib:1.0\")"),
+            "user dependency dropped:\n{rebuilt}"
+        );
+        assert!(
+            !rebuilt.contains("libs.androidx.core.ktx)"),
+            "template dependencies leaked"
+        );
     }
 }
