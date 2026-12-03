@@ -26,8 +26,24 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      # On failure the relevant lines are copied into the job summary: the raw
+      # log needs authentication to read, the summary does not.
       - name: Test
-        run: cargo test --all
+        run: |
+          set +e
+          cargo test --all 2>&1 | tee /tmp/test.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "### cargo test failed"
+              echo ""
+              echo '```'
+              grep -E "^(failures:|test .* FAILED|---- |thread )" -A 8 /tmp/test.log | head -120
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Build
         run: cargo build --release --locked
