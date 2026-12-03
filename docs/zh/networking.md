@@ -86,6 +86,8 @@ maven = "https://mirror.example.com/maven/google"
 ```
 
 - 映射规则：Downloader 对 `jdk`/`gradle` 做**主机替换**（URL 的 host/前缀替换为镜像地址，路径尽量保持），保证 checksum 语义不变。
+- 同时支持**扁平布局**的公共镜像（腾讯云、华为云等把文件放在 `<base>/<file>`，没有 `/distributions/` 这一层）：andx 在主机替换形式之后追加扁平候选，因此 `[mirror] gradle = "https://mirrors.cloud.tencent.com/gradle"` 可直接使用。`strict_mirror = true` 时只接受镜像形式，不回退官方源。
+- 镜像不可用而回退到官方源时，andx 会打印一行提示（`mirror <url> unusable (<原因>); using the official host`），避免"配了镜像但实际没生效"却毫无感知。
 - Maven 镜像比较特殊：作用于**生成项目**的 `pluginManagement`/`dependencyResolutionManagement` 仓库列表。选择镜像时 andx 负责检查其是否同时覆盖 Google Maven、Maven Central 与 Gradle Plugin Portal（生成项目的 `pluginManagement` 含 `gradlePluginPortal()`）；不覆盖 pluginPortal 时给出警告并说明后果（插件解析仍走官方源，可能被网络阻断）。
 - 镜像不可用时自动回退官方源（除非配置 `strict_mirror = true`）。
 
