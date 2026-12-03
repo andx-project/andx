@@ -102,7 +102,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 | 12 doctor/info/sdk | ✅ | `andx doctor` PASS 输出与 TARGET.md §6 一致 |
 | 12 测试 | ✅ | 228 个单元测试 + 20 个 CLI 集成测试（`tests/cli.rs`，`ANDX_HOME`/`HOME` 隔离） |
 | 13 容器 e2e | ✅ | podman 干净 Debian 容器内跑通完整路径（6m25s）：静态二进制 → doctor 可行动报错 → init → SDK 引导（cmdline-tools + platform 37.2 + build-tools）→ `BUILD SUCCESSFUL` → APK 12834668 字节。脚本支持 `ANDX_BASE_IMAGE`/`ANDX_APT_MIRROR` 适配镜像站 |；**已纳入 CI**：`cold-e2e` 工作流在 push/每周定时/手动触发时，用无缓存挂载的干净 Debian 容器重跑 `doctor → init → build`（GitHub runner 无可用 KVM，`run` 步骤显式跳过并说明），2026-12-03 首次运行 5 分钟内通过
-| 14 发布管道 | ✅ | **已实际发布 v0.1.0**：GitHub Actions 构建 x86_64 + aarch64 静态 musl 二进制（7,297,608 / 6,970,960 字节）并附 `.sha256`；README 的 `curl \| sh` 一行命令实测安装成功，随后从零 `~/.andx` 冷启动 `andx init hello` + `andx build` 产出 12,834,668 字节 APK |
+| 14 发布管道 | ✅ | **已发布 v0.1.0 → v0.1.1 → v0.1.2**（最新 v0.1.2：x86_64 7,325,784 字节 / aarch64 7,046,840 字节 + `.sha256`，发布后 smoke 自动安装并走完签名 release 构建）。v0.1.0：GitHub Actions 构建 x86_64 + aarch64 静态 musl 二进制（7,297,608 / 6,970,960 字节）并附 `.sha256`；README 的 `curl \| sh` 一行命令实测安装成功，随后从零 `~/.andx` 冷启动 `andx init hello` + `andx build` 产出 12,834,668 字节 APK |
 
 ### 已知限制（诚实记录）
 
