@@ -5,11 +5,23 @@ name: smoke
 # proves the thing users actually download works.
 #
 # It is deliberately not part of `ci.yml`: it depends on a published release, so
-# it runs on release, on a weekly schedule, and on demand.
+# it runs after releases, after installer/smoke changes, weekly, and on demand.
 
 on:
   release:
     types: [published]
+  # Releases published with GITHUB_TOKEN do not emit another workflow-triggering
+  # release event, so also follow the release workflow itself.
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  # Exercise installer and smoke-test changes immediately against the latest
+  # published release instead of waiting for the weekly run.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/smoke.yml"
+      - "scripts/install.sh"
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
@@ -19,6 +31,7 @@ env:
 
 jobs:
   install-and-build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -29,17 +42,23 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ github.event.release.tag_name }}"
+          install_ref="${GITHUB_REF_NAME:-main}"
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            version="${{ github.event.workflow_run.head_branch }}"
+            install_ref="${{ github.event.workflow_run.head_branch }}"
+          fi
           version="${version#v}"
           if [ -z "$version" ]; then
             version=latest
           fi
           echo "ANDX_VERSION=$version" >> "$GITHUB_ENV"
-          echo "testing andx $version"
+          echo "ANDX_INSTALL_REF=$install_ref" >> "$GITHUB_ENV"
+          echo "testing andx $version with the installer from $install_ref"
 
       - name: Install andx from the published release
         run: |
           set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/andx-project/andx/${GITHUB_REF_NAME:-main}/scripts/install.sh" | sh
+          curl -fsSL "https://raw.githubusercontent.com/andx-project/andx/${ANDX_INSTALL_REF}/scripts/install.sh" | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: The installed binary must be static and the requested version
