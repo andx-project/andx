@@ -116,6 +116,7 @@ Still open:
 2. **macOS / Windows are entirely unverified**: all measurements are on Linux x86_64.
 3. **The first `andx run` downloads about 1 GB** for the system image (`system-images;android-36;google_apis;x86_64`); the container e2e skipped this step because of the slow network.
 4. **The container e2e used mounted caches**: verified download and Gradle caches were mounted to bound the runtime (the container itself still had no SDK, no Gradle install and no user config). The fully cold variant is the script's default behaviour.
+5. **The fully cold container e2e did not finish on this network (measured 2026-12-03)**: in a cache-free container, andx reached "Gradle distribution downloaded + wrapper generated" and then stalled downloading cmdline-tools at roughly 18 KB/s from `dl.google.com` (181 MB ≈ 2 hours), so the run was stopped. That attempt did surface two real problems, both fixed: Gradle's second URL validation failed whenever GitHub release assets were unreachable (andx now passes `--no-validate-url`), and the `[mirror] gradle` path had never been exercised for real — this round verified it against `https://mirrors.cloud.tencent.com/gradle`: the zip comes from the mirror while the `.sha256` sidecar (absent there) falls back to the official host.
 
 ### Real defects fixed during this re-review (only visible with containers/KVM)
 

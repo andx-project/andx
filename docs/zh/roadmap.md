@@ -116,6 +116,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 2. **macOS / Windows 完全未验证**：所有实测均在 Linux x86_64。
 3. **首次 `andx run` 需下载约 1 GB** 系统镜像（`system-images;android-36;google_apis;x86_64`）；容器 e2e 中因网络较慢未包含这一步。
 4. **容器 e2e 使用了挂载缓存**：为控制时长挂载了已验证的下载缓存与 Gradle 缓存（容器本身仍无 SDK、无 Gradle 安装、无用户配置）。完全冷网络的变体见脚本默认行为。
+5. **本机网络上"完全冷"容器 e2e 未跑完（2026-12-03 实测记录）**：无缓存容器内 andx 侧进展到 Gradle 发行包 + wrapper 生成成功、开始下载 cmdline-tools 时，`dl.google.com` 实测约 18 KB/s（181 MB 需约 2 小时），只能终止。同一轮里暴露并修复了两个真实问题：Gradle wrapper 的 URL 二次校验在 GitHub 资产不可达时误报失败（现传 `--no-validate-url`），以及 `[mirror] gradle` 链路此前从未被真实使用过——本轮用 `https://mirrors.cloud.tencent.com/gradle` 实测通过：镜像取 zip、官方取 `.sha256` 旁挂文件（镜像没有该文件）。
 
 ### 复审中修复的真实缺陷（容器/KVM 环境下才暴露）
 
