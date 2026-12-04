@@ -15,6 +15,7 @@ pub mod sdk;
 
 use clap::{Parser, Subcommand};
 
+use crate::config::global::{ProxyOrigin, ProxyReport};
 use crate::error::Result;
 use crate::ui::{ColorChoice, Ui};
 
@@ -236,6 +237,48 @@ impl Cli {
             yes: self.yes,
         }
     }
+}
+
+/// `from $HTTPS_PROXY` / `from [proxy] https`, naming where a value came from.
+pub fn describe_origin(origin: ProxyOrigin, env_var: &str, key: &str) -> String {
+    match origin {
+        ProxyOrigin::Environment => format!("from ${env_var}"),
+        ProxyOrigin::Config => format!("from [proxy] {key}"),
+    }
+}
+
+/// One-line description of the proxy in effect, shared by `info` and `doctor`.
+///
+/// Reads the same selection the HTTP client uses, so the two cannot disagree.
+pub fn describe_proxy(report: &ProxyReport) -> String {
+    let Some((scheme, url, origin)) = &report.selected else {
+        return "none (direct)".to_string();
+    };
+    format!(
+        "{url} ({}; {})",
+        scheme.field(),
+        describe_origin(*origin, scheme.env_var(), scheme.field())
+    )
+}
+
+/// The `--json` shape of the proxy settings, shared by `info` and `doctor`.
+pub fn proxy_document(report: &ProxyReport) -> serde_json::Value {
+    let Some((scheme, url, origin)) = &report.selected else {
+        return serde_json::Value::Null;
+    };
+    serde_json::json!({
+        "url": url,
+        "scheme": scheme.field(),
+        "origin": match origin {
+            ProxyOrigin::Environment => "environment",
+            ProxyOrigin::Config => "config",
+        },
+        "no_proxy": report.no_proxy.as_ref().map(|(value, _)| value.clone()),
+        "ca_cert": report
+            .ca_cert
+            .as_ref()
+            .map(|(path, _)| path.display().to_string()),
+    })
 }
 
 /// Executes the parsed command.

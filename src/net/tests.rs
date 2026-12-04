@@ -528,3 +528,37 @@ fn a_terminal_redraws_only_when_the_percentage_changes() {
     assert!(progress.line_width.load(Ordering::Relaxed) > 0);
     progress.finish();
 }
+
+#[test]
+fn the_proxy_is_selected_in_a_fixed_order() {
+    // https wins, then http, then all — regardless of the target scheme, so a
+    // host that exports only HTTP_PROXY keeps working (networking.md §4).
+    let all_only = ProxyConfig {
+        all: Some("socks5://127.0.0.1:1080".into()),
+        ..ProxyConfig::default()
+    };
+    assert_eq!(
+        all_only.selected(),
+        Some((ProxyScheme::All, "socks5://127.0.0.1:1080"))
+    );
+
+    let http_over_all = ProxyConfig {
+        http: Some("http://proxy:3128".into()),
+        ..all_only.clone()
+    };
+    assert_eq!(
+        http_over_all.selected(),
+        Some((ProxyScheme::Http, "http://proxy:3128"))
+    );
+
+    let https_over_both = ProxyConfig {
+        https: Some("http://tls-proxy:8443".into()),
+        ..http_over_all
+    };
+    assert_eq!(
+        https_over_both.selected(),
+        Some((ProxyScheme::Https, "http://tls-proxy:8443"))
+    );
+
+    assert_eq!(ProxyConfig::default().selected(), None);
+}

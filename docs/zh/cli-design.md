@@ -140,8 +140,8 @@ andx
 
 | 命令 | `data` |
 |---|---|
-| `info` | `version`、`andx_home`、`toolchains`、`cache`、`state`、`gradle_home`、`gradle_home_source`（`GRADLE_USER_HOME`/`[gradle] user_home`/`default`）、`project`（可空） |
-| `doctor` | `passed`、`problems`、`checks[]{name,status,detail}`（`status` 为 `ok`/`warn`/`info`）、`compatibility`：`verified`，加 `source`（`builtin`/`cache`/`network`）、`snapshot`、`stale`、`unknown[]`；组合被拒时只有 `verified: false` 与 `violation`（拒绝可能来自任一来来源，具体在人类输出的 why 行里） |
+| `info` | `version`、`andx_home`、`toolchains`、`cache`、`state`、`gradle_home`、`gradle_home_source`（`GRADLE_USER_HOME`/`[gradle] user_home`/`default`）、`proxy`（可空：`url`、`scheme`、`origin` 为 `environment`/`config`、`no_proxy`、`ca_cert`）、`project`（可空） |
+| `doctor` | `passed`、`problems`、`checks[]{name,status,detail}`（`status` 为 `ok`/`warn`/`info`）、`compatibility`：`verified`，加 `source`（`builtin`/`cache`/`network`）、`snapshot`、`stale`、`unknown[]`；组合被拒时只有 `verified: false` 与 `violation`（拒绝可能来自任一来来源，具体在人类输出的 why 行里）、`proxy`（与 `info` 同形，直连为 `null`） |
 | `build` | `apk`、`release` |
 | `jdk list` | `jdks[]{major,version,source,home}` |
 | `sdk list` | `sdks[]{label,root,platforms,build_tools,platform_tools,emulator,system_images,cli}` |

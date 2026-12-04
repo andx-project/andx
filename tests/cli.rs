@@ -54,6 +54,16 @@ impl Sandbox {
             // Gradle now shares the user home; an exported override would
             // leak the developer machine's cache into every test.
             .env_remove("GRADLE_USER_HOME")
+            // A proxy exported by the developer would change what `info` and
+            // `doctor` report, so clear it; a test sets its own when needed.
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
             .env("LANG", "en_US.UTF-8")
             .env("NO_COLOR", "1");
 
@@ -937,4 +947,57 @@ fn release_build_without_signing_is_a_config_error() {
 
     let text = stderr(&output);
     assert!(text.contains("[signing]"), "got:\n{text}");
+}
+
+#[test]
+fn info_names_the_proxy_in_effect_and_its_source() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run_with_env(
+        sandbox.root(),
+        &["info"],
+        &[("HTTPS_PROXY", "http://proxy.example:8080")],
+    );
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("http://proxy.example:8080"), "{text}");
+    assert!(
+        text.contains("HTTPS_PROXY"),
+        "the source must be named, not just the value:\n{text}"
+    );
+}
+
+#[test]
+fn info_says_when_it_connects_directly() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(sandbox.root(), &["info"]);
+
+    assert_eq!(code(&output), 0);
+    assert!(
+        stdout(&output).contains("proxy:      none (direct)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn doctor_json_exposes_the_proxy() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run_with_env(
+        &sandbox.work(),
+        &["--json", "doctor", "--no-install"],
+        &[("HTTPS_PROXY", "http://proxy.example:8080")],
+    );
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&output)).expect("stdout must be valid JSON");
+    assert_eq!(
+        doc["data"]["proxy"]["url"],
+        serde_json::json!("http://proxy.example:8080")
+    );
+    assert_eq!(
+        doc["data"]["proxy"]["origin"],
+        serde_json::json!("environment")
+    );
+    assert_eq!(doc["data"]["proxy"]["scheme"], serde_json::json!("https"));
 }

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::android_sdk;
 use crate::cache::AndxHome;
-use crate::cli::GlobalOptions;
+use crate::cli::{GlobalOptions, describe_proxy, proxy_document};
 use crate::config::{self, AndxManifest};
 use crate::error::{Error, Result};
 use crate::jdk::{self, DetectionContext};
@@ -54,6 +54,8 @@ struct Report<'a> {
     problems: Vec<&'static str>,
     /// Which compatibility rules were used, and what they could not verify.
     compat: Option<serde_json::Value>,
+    /// The proxy in effect, or null when connecting directly.
+    proxy: Option<serde_json::Value>,
 }
 
 impl<'a> Report<'a> {
@@ -63,6 +65,7 @@ impl<'a> Report<'a> {
             checks: Vec::new(),
             problems: Vec::new(),
             compat: None,
+            proxy: None,
         }
     }
 
@@ -118,6 +121,7 @@ impl<'a> Report<'a> {
             "problems": self.problems,
             "checks": checks,
             "compatibility": self.compat,
+            "proxy": self.proxy,
         })
     }
 }
@@ -142,6 +146,7 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
         other => (other, None),
     };
     let options = opts.toolchain_options(&home)?;
+    let proxy = config::global::GlobalConfig::load(&home)?.proxy_report();
     let mut report = Report::new(ui);
 
     ui.info("andx environment");
@@ -365,6 +370,20 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
             }
         }
     }
+
+    // Proxy
+    if proxy.is_empty() {
+        report.info("proxy", "none (direct)");
+    } else {
+        report.ok("proxy", describe_proxy(&proxy));
+        if proxy.config_only() {
+            ui.info(
+                "  Gradle and sdkmanager do not read [proxy]: export HTTPS_PROXY, or set \
+                 systemProp.https.proxyHost in ~/.gradle/gradle.properties",
+            );
+        }
+    }
+    report.proxy = Some(proxy_document(&proxy));
 
     // Network
     ui.info("");

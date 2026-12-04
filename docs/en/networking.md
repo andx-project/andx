@@ -49,11 +49,34 @@ Behavior:
   - `HTTP_PROXY` / `http_proxy`
   - `HTTPS_PROXY` / `https_proxy`
   - `ALL_PROXY` / `all_proxy` (generic, incl. SOCKS5: `socks5://host:port`)
-  - `NO_PROXY` / `no_proxy` (domain list, mapped to `Proxy::no_proxy`)
+  - `NO_PROXY` / `no_proxy` (domain list, mapped to `Proxy::no_proxy`; **only consulted when a proxy is configured**)
 - Both cases are read, lowercase preferred (Linux convention; macOS/Windows usually uppercase only — supporting both is harmless).
-- Selection: HTTPS URLs use HTTPS_PROXY, otherwise HTTP_PROXY; ALL_PROXY is the fallback.
-- No legacy "http proxy vs https proxy" heuristics; standard semantics only.
-- Global config can override explicitly: `[proxy] http/https/socks5/no_proxy`, taking precedence over environment variables.
+- **Selection rule**: a fixed order `HTTPS_PROXY` → `HTTP_PROXY` → `ALL_PROXY`, first non-empty value wins, **independent of the target URL's scheme**. andx only downloads over https, and plenty of environments still export just `HTTP_PROXY`; matching strictly by scheme would cut those users off. `andx info` and `andx doctor` print the result of this exact rule (with its source), so the report cannot drift from the behaviour.
+- Global config can override field by field: `[proxy] http` / `https` / `socks5` / `no_proxy` / `ca_cert`. Unset fields keep the environment value. `ca_cert` adds a trusted root and applies to direct and proxied traffic alike.
+
+### 4.1 The proxy only covers andx itself
+
+`[proxy]` and the `*_PROXY` variables only affect andx's own HTTP client (JDK, Gradle distributions, cmdline-tools, SDK and compatibility metadata). Child processes inherit **environment variables** only; andx never exports `[proxy]` as one:
+
+| Who downloads | Reads `*_PROXY` | Reads `[proxy]` |
+|---|---|---|
+| andx itself | ✅ | ✅ |
+| `android sdk` (cmdline-tools 23+) | ✅ (the binary reads those three variables) | ❌ |
+| Gradle (AGP / Compose dependencies) | ❌ (Java only honours system properties) | ❌ |
+| Legacy `sdkmanager` (Java) | ❌ | ❌ |
+
+So with **`[proxy]` only**, `andx init` and toolchain downloads work while `andx build` fetches dependencies directly and fails. `andx doctor` warns when it sees a `[proxy]`-only setup with no proxy environment variable. The fix:
+
+```properties
+# ~/.gradle/gradle.properties — shared by andx build and ./gradlew (cache.md §7)
+systemProp.https.proxyHost=proxy.corp.example
+systemProp.https.proxyPort=8080
+systemProp.https.nonProxyHosts=localhost|127.0.0.1
+systemProp.http.proxyHost=proxy.corp.example
+systemProp.http.proxyPort=8080
+```
+
+A MITM proxy also needs the **JDK** to trust the corporate CA (`[proxy] ca_cert` only covers andx): import it with `keytool -importcert` or give Gradle `-Djavax.net.ssl.trustStore=...`.
 
 ## 5. Timeout & Retry
 

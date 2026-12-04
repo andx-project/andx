@@ -49,11 +49,34 @@ pub struct Downloader {
   - `HTTP_PROXY` / `http_proxy`
   - `HTTPS_PROXY` / `https_proxy`
   - `ALL_PROXY` / `all_proxy`（通用，含 SOCKS5：`socks5://host:port`）
-  - `NO_PROXY` / `no_proxy`（域名列表，逐条映射为 `Proxy::no_proxy`）
+  - `NO_PROXY` / `no_proxy`（域名列表，逐条映射为 `Proxy::no_proxy`；**只在配置了代理时生效**）
 - 大小写都读，小写优先（Linux 惯例；macOS/Windows 通常只大写，两者都支持无害）。
-- 探测顺序：目标 URL 是 https 时用 HTTPS_PROXY，否则 HTTP_PROXY；ALL_PROXY 作为兜底。
-- 不区分"http 代理 vs https 代理"的旧式行为：统一按标准语义实现。
-- 全局配置可显式覆盖：`[proxy] http/https/socks5/no_proxy`，优先级高于环境变量。
+- **选择规则**：固定顺序 `HTTPS_PROXY` → `HTTP_PROXY` → `ALL_PROXY`，取第一个非空值，**与目标 URL 的协议无关**。理由是 andx 只走 https，而仍有很多环境只导出 `HTTP_PROXY`；按协议严格匹配会让这类用户突然失去代理。`andx info` 与 `andx doctor` 打印的就是这条规则的执行结果（含来源），所以报告与真实行为不会各说各话。
+- 全局配置可显式覆盖：`[proxy] http` / `https` / `socks5` / `no_proxy` / `ca_cert`，**逐字段**覆盖，未设置的字段保留环境值。`ca_cert` 是**追加**信任的根证书，对直连与代理同样生效。
+
+### 4.1 代理只作用于 andx 自己
+
+`[proxy]` 和 `*_PROXY` 都只影响 andx 自己的 HTTP 客户端（JDK、Gradle 分发、cmdline-tools、SDK 与兼容元数据）。子进程只会继承**环境变量**，andx 不会把 `[proxy]` 导出成环境变量：
+
+| 谁在下载 | 读 `*_PROXY` 环境变量 | 读 `[proxy]` 配置 |
+|---|---|---|
+| andx 自己 | ✅ | ✅ |
+| `android sdk`（cmdline-tools 23+） | ✅（其二进制显式读取这三个变量） | ❌ |
+| Gradle（AGP / Compose 依赖） | ❌（Java 只认系统属性） | ❌ |
+| 旧版 `sdkmanager`（Java） | ❌ | ❌ |
+
+因此**只用 `[proxy]` 配置时**，`andx init` 和工具链下载都正常，但 `andx build` 拉依赖会直连并失败。`andx doctor` 检测到"只有 `[proxy]`、环境里没有任何代理变量"时会给出提示。补法：
+
+```properties
+# ~/.gradle/gradle.properties —— andx build 与 ./gradlew 共用（cache.md §7）
+systemProp.https.proxyHost=proxy.corp.example
+systemProp.https.proxyPort=8080
+systemProp.https.nonProxyHosts=localhost|127.0.0.1
+systemProp.http.proxyHost=proxy.corp.example
+systemProp.http.proxyPort=8080
+```
+
+MITM 代理还要让 **JDK** 信任企业 CA（`[proxy] ca_cert` 只影响 andx）：用 `keytool -importcert` 导入 JDK 的 `cacerts`，或给 Gradle 加 `-Djavax.net.ssl.trustStore=...`。
 
 ## 5. 超时与重试
 

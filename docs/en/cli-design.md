@@ -140,8 +140,8 @@ Payloads:
 
 | Command | `data` |
 |---|---|
-| `info` | `version`, `andx_home`, `toolchains`, `cache`, `state`, `gradle_home`, `gradle_home_source` (`GRADLE_USER_HOME` / `[gradle] user_home` / `default`), `project` (nullable) |
-| `doctor` | `passed`, `problems`, `checks[]{name,status,detail}` (`status` is `ok`/`warn`/`info`), `compatibility`: `verified` plus `source` (`builtin`/`cache`/`network`), `snapshot`, `stale`, `unknown[]`; a rejected combination carries only `verified: false` and `violation` (either source can reject, and the human "why" line names it) |
+| `info` | `version`, `andx_home`, `toolchains`, `cache`, `state`, `gradle_home`, `gradle_home_source` (`GRADLE_USER_HOME` / `[gradle] user_home` / `default`), `proxy` (nullable: `url`, `scheme`, `origin` as `environment`/`config`, `no_proxy`, `ca_cert`), `project` (nullable) |
+| `doctor` | `passed`, `problems`, `checks[]{name,status,detail}` (`status` is `ok`/`warn`/`info`), `compatibility`: `verified` plus `source` (`builtin`/`cache`/`network`), `snapshot`, `stale`, `unknown[]`; a rejected combination carries only `verified: false` and `violation` (either source can reject, and the human "why" line names it), `proxy` (same shape as `info`, null when direct) |
 | `build` | `apk`, `release` |
 | `jdk list` | `jdks[]{major,version,source,home}` |
 | `sdk list` | `sdks[]{label,root,platforms,build_tools,platform_tools,emulator,system_images,cli}` |

@@ -136,6 +136,37 @@ pub struct ProxyConfig {
     pub ca_cert: Option<PathBuf>,
 }
 
+/// Which configured proxy URL applies.
+///
+/// The three fields are tried in a fixed order, independent of the target
+/// scheme (`docs/networking.md` §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyScheme {
+    Https,
+    Http,
+    All,
+}
+
+impl ProxyScheme {
+    /// The field name this comes from inside `[proxy]`.
+    pub fn field(self) -> &'static str {
+        match self {
+            ProxyScheme::Https => "https",
+            ProxyScheme::Http => "http",
+            ProxyScheme::All => "socks5",
+        }
+    }
+
+    /// The environment variable this comes from.
+    pub fn env_var(self) -> &'static str {
+        match self {
+            ProxyScheme::Https => "HTTPS_PROXY",
+            ProxyScheme::Http => "HTTP_PROXY",
+            ProxyScheme::All => "ALL_PROXY",
+        }
+    }
+}
+
 impl ProxyConfig {
     /// Reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (either case).
     ///
@@ -151,9 +182,26 @@ impl ProxyConfig {
         }
     }
 
+    /// The URL that will actually be used, and which field supplied it.
+    ///
+    /// One rule for the HTTP client *and* for `andx info`/`doctor`, so the
+    /// report cannot drift from the behaviour. `HTTPS_PROXY` wins first and the
+    /// choice ignores the target scheme on purpose: andx only downloads over
+    /// https, and a host that exports just `HTTP_PROXY` (still a common setup)
+    /// would otherwise lose its proxy.
+    pub fn selected(&self) -> Option<(ProxyScheme, &str)> {
+        if let Some(url) = &self.https {
+            return Some((ProxyScheme::Https, url));
+        }
+        if let Some(url) = &self.http {
+            return Some((ProxyScheme::Http, url));
+        }
+        self.all.as_deref().map(|url| (ProxyScheme::All, url))
+    }
+
     /// True when no proxy is configured.
     pub fn is_empty(&self) -> bool {
-        self.http.is_none() && self.https.is_none() && self.all.is_none()
+        self.https.is_none() && self.http.is_none() && self.all.is_none()
     }
 }
 
@@ -647,14 +695,9 @@ fn status_error(status: reqwest::StatusCode) -> std::io::Error {
 }
 
 fn build_proxy(config: &ProxyConfig) -> Result<reqwest::Proxy> {
-    let selected = config
-        .https
-        .clone()
-        .or_else(|| config.http.clone())
-        .or_else(|| config.all.clone())
-        .expect("caller checked is_empty");
+    let (_, selected) = config.selected().expect("caller checked is_empty");
 
-    let mut proxy = reqwest::Proxy::all(&selected).map_err(|err| {
+    let mut proxy = reqwest::Proxy::all(selected).map_err(|err| {
         Error::config(format!("invalid proxy URL `{selected}`"))
             .why(err.to_string())
             .hint("expected a URL like http://host:port or socks5://host:port")

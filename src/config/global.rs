@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::AndxHome;
 use crate::error::{Error, Result};
-use crate::net::ProxyConfig;
+use crate::net::{ProxyConfig, ProxyScheme};
 
 /// Root of `config.toml`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -112,6 +112,83 @@ pub struct GradleSection {
     pub user_home: Option<PathBuf>,
 }
 
+/// Where an effective proxy setting came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyOrigin {
+    /// A `*_PROXY` environment variable.
+    Environment,
+    /// A key inside `[proxy]` in the global config.
+    Config,
+}
+
+/// The proxy settings in effect, with the provenance of each value.
+///
+/// The report exists so `andx info` and `andx doctor` describe the same decision
+/// the HTTP client makes; both read [`crate::net::ProxyConfig::selected`].
+#[derive(Debug, Clone, Default)]
+pub struct ProxyReport {
+    /// The merged settings handed to the HTTP client.
+    pub config: ProxyConfig,
+    /// The URL that will be used: which field, the value, and where it came from.
+    pub selected: Option<(ProxyScheme, String, ProxyOrigin)>,
+    pub no_proxy: Option<(String, ProxyOrigin)>,
+    pub ca_cert: Option<(PathBuf, ProxyOrigin)>,
+    /// True when any `*_PROXY` variable was set.
+    pub from_environment: bool,
+}
+
+impl ProxyReport {
+    pub fn is_empty(&self) -> bool {
+        self.selected.is_none()
+    }
+
+    /// True when the proxy comes from `[proxy]` alone.
+    ///
+    /// Gradle and `sdkmanager` read neither the config nor the environment
+    /// (`docs/networking.md` §4), so this is the shape that surprises people.
+    pub fn config_only(&self) -> bool {
+        matches!(self.selected, Some((_, _, ProxyOrigin::Config))) && !self.from_environment
+    }
+}
+
+/// Pure form of [`GlobalConfig::proxy_report`], so it can be tested without
+/// mutating the process environment.
+pub fn proxy_report_from(section: &ProxySection, env: ProxyConfig) -> ProxyReport {
+    let from_environment = !env.is_empty();
+    let config = section.over(env);
+
+    let origin = |from_config: bool| {
+        if from_config {
+            ProxyOrigin::Config
+        } else {
+            ProxyOrigin::Environment
+        }
+    };
+
+    let selected = config.selected().map(|(scheme, url)| {
+        let from_config = match scheme {
+            ProxyScheme::Https => section.https.is_some(),
+            ProxyScheme::Http => section.http.is_some(),
+            ProxyScheme::All => section.socks5.is_some(),
+        };
+        (scheme, url.to_string(), origin(from_config))
+    });
+
+    ProxyReport {
+        selected,
+        no_proxy: config
+            .no_proxy
+            .clone()
+            .map(|value| (value, origin(section.no_proxy.is_some()))),
+        ca_cert: config
+            .ca_cert
+            .clone()
+            .map(|value| (value, origin(section.ca_cert.is_some()))),
+        from_environment,
+        config,
+    }
+}
+
 impl GlobalConfig {
     /// Loads the global config, returning defaults when the file is absent.
     pub fn load(home: &AndxHome) -> Result<Self> {
@@ -180,7 +257,12 @@ impl GlobalConfig {
 
     /// Effective proxy settings: `[proxy]` over the process environment.
     pub fn resolve_proxy(&self) -> ProxyConfig {
-        self.proxy.over(ProxyConfig::from_env())
+        self.proxy_report().config
+    }
+
+    /// Effective proxy settings, with where each value came from.
+    pub fn proxy_report(&self) -> ProxyReport {
+        proxy_report_from(&self.proxy, ProxyConfig::from_env())
     }
 
     /// Effective offline flag given the command-line value.
@@ -343,6 +425,64 @@ user_home = "/var/cache/gradle"
         };
         let err = config.validate().unwrap_err();
         assert!(err.summary().contains("must use https"));
+    }
+
+    #[test]
+    fn the_proxy_report_names_where_each_value_came_from() {
+        let section = ProxySection {
+            https: Some("http://cfg:8080".into()),
+            ..ProxySection::default()
+        };
+        let env = ProxyConfig {
+            http: Some("http://env:3128".into()),
+            no_proxy: Some("localhost".into()),
+            ..ProxyConfig::default()
+        };
+        let report = proxy_report_from(&section, env);
+
+        assert_eq!(
+            report.selected.as_ref().map(|(s, u, _)| (*s, u.as_str())),
+            Some((ProxyScheme::Https, "http://cfg:8080"))
+        );
+        assert_eq!(
+            report.selected.as_ref().map(|(_, _, o)| *o),
+            Some(ProxyOrigin::Config)
+        );
+        // An unset field keeps the environment value, and says so.
+        assert_eq!(
+            report.no_proxy.as_ref().map(|(v, o)| (v.as_str(), *o)),
+            Some(("localhost", ProxyOrigin::Environment))
+        );
+        assert_eq!(report.config.http.as_deref(), Some("http://env:3128"));
+        assert!(report.from_environment);
+        assert!(
+            !report.config_only(),
+            "the environment also supplies a proxy"
+        );
+    }
+
+    #[test]
+    fn a_config_only_proxy_is_flagged_because_children_miss_it() {
+        let section = ProxySection {
+            https: Some("http://cfg:8080".into()),
+            ..ProxySection::default()
+        };
+        let report = proxy_report_from(&section, ProxyConfig::default());
+
+        assert!(report.selected.is_some());
+        assert!(!report.from_environment);
+        assert!(
+            report.config_only(),
+            "Gradle and sdkmanager would not see a [proxy]-only setting"
+        );
+    }
+
+    #[test]
+    fn no_proxy_anywhere_means_direct() {
+        let report = proxy_report_from(&ProxySection::default(), ProxyConfig::default());
+        assert!(report.is_empty());
+        assert_eq!(report.selected, None);
+        assert!(!report.config_only());
     }
 
     #[test]

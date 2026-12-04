@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::cache::{AndxHome, ENV_HOME};
 use crate::cli::GlobalOptions;
+use crate::cli::{describe_origin, describe_proxy};
 use crate::config;
 use crate::error::Result;
 use crate::json;
@@ -36,6 +37,26 @@ pub fn execute(ui: &Ui, _opts: &GlobalOptions) -> Result<()> {
         ));
     }
 
+    let proxy = config.proxy_report();
+    ui.result(format!("proxy:      {}", describe_proxy(&proxy)));
+    // `NO_PROXY` only takes effect alongside a proxy, so showing it on a direct
+    // connection would suggest a setting that is doing nothing.
+    if let Some((value, origin)) = &proxy.no_proxy
+        && !proxy.is_empty()
+    {
+        ui.result(format!(
+            "no_proxy:   {value} ({})",
+            describe_origin(*origin, "NO_PROXY", "no_proxy")
+        ));
+    }
+    if let Some((path, origin)) = &proxy.ca_cert {
+        ui.result(format!(
+            "ca_cert:    {} ({})",
+            path.display(),
+            describe_origin(*origin, "ca_cert", "ca_cert")
+        ));
+    }
+
     match &manifest {
         Some(manifest) => {
             ui.result(format!("project:    {}", manifest_path.display()));
@@ -65,6 +86,7 @@ pub fn execute(ui: &Ui, _opts: &GlobalOptions) -> Result<()> {
             document(
                 &home,
                 gradle_home.as_ref(),
+                &proxy,
                 manifest.as_ref(),
                 &manifest_path,
             ),
@@ -78,6 +100,7 @@ pub fn execute(ui: &Ui, _opts: &GlobalOptions) -> Result<()> {
 fn document(
     home: &AndxHome,
     gradle_home: Option<&crate::gradle::wrapper::GradleHome>,
+    proxy: &crate::config::global::ProxyReport,
     manifest: Option<&config::AndxManifest>,
     manifest_path: &std::path::Path,
 ) -> Value {
@@ -104,6 +127,7 @@ fn document(
         "state": home.state().display().to_string(),
         "gradle_home": gradle_home.map(|g| g.path.display().to_string()),
         "gradle_home_source": gradle_home.map(|g| g.source.label()),
+        "proxy": crate::cli::proxy_document(proxy),
         "project": project,
     })
 }
