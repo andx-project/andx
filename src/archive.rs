@@ -98,6 +98,7 @@ pub fn extract_tar_gz(archive: &Path, dest: &Path, size_cap: u64) -> Result<()> 
     std::fs::create_dir_all(dest).map_err(|err| Error::io(dest, err))?;
 
     let mut total: u64 = 0;
+    let mut links: Vec<PendingLink> = Vec::new();
 
     let entries = tar.entries().map_err(|err| {
         Error::network(format!(
@@ -123,15 +124,49 @@ pub fn extract_tar_gz(archive: &Path, dest: &Path, size_cap: u64) -> Result<()> 
         })?;
         let name = path.to_string_lossy().to_string();
 
-        // Symlinks and hardlinks can escape the destination; refuse them.
         let kind = entry.header().entry_type();
+
+        // Links are collected and created after every regular entry, so an
+        // archive cannot use one to write through a directory it controls.
+        // Official JDK tarballs contain them (`legal/<module>/ADDITIONAL_LICENSE_INFO`
+        // points at `../../LICENSE`), so refusing every link rejected a genuine
+        // Adoptium JDK; only links that *escape* are refused now
+        // (`docs/security.md` §4).
         if kind.is_symlink() || kind.is_hard_link() {
-            return Err(Error::network(format!(
-                "refusing to extract link `{name}` from {}",
-                archive.display()
-            ))
-            .why("archives must not contain links")
-            .hint("report this to the download source; andx will not install it"));
+            let target = entry
+                .link_name()
+                .map_err(|err| {
+                    Error::network("archive contains an invalid link name")
+                        .why(err.to_string())
+                        .caused_by(err)
+                })?
+                .ok_or_else(|| {
+                    Error::network(format!(
+                        "archive contains a link without a target: `{name}`"
+                    ))
+                })?
+                .to_path_buf();
+
+            let out_path = safe_join(dest, &name)?;
+
+            let link = if kind.is_symlink() {
+                // Stored as written by the archive; the resolved path is only
+                // used to prove it stays inside `dest`.
+                resolve_within(dest, &out_path, &target)?;
+                PendingLink::Symlink {
+                    path: out_path,
+                    target,
+                }
+            } else {
+                // A hard link names another entry relative to the archive root.
+                PendingLink::Hardlink {
+                    target: safe_join(dest, &target.to_string_lossy())?,
+                    path: out_path,
+                }
+            };
+
+            links.push(link);
+            continue;
         }
 
         let out_path = safe_join(dest, &name)?;
@@ -161,7 +196,97 @@ pub fn extract_tar_gz(archive: &Path, dest: &Path, size_cap: u64) -> Result<()> 
             .map_err(|err| Error::io(&out_path, err))?;
     }
 
+    for link in links {
+        match link {
+            PendingLink::Symlink { path, target } => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+                }
+                create_symlink(&target, &path).map_err(|err| {
+                    Error::network(format!(
+                        "could not create the link `{}` from {}",
+                        path.display(),
+                        archive.display()
+                    ))
+                    .why(err.to_string())
+                    .caused_by(err)
+                })?;
+            }
+            PendingLink::Hardlink { path, target } => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+                }
+                std::fs::hard_link(&target, &path).map_err(|err| {
+                    Error::network(format!(
+                        "could not link `{}` to `{}` from {}",
+                        path.display(),
+                        target.display(),
+                        archive.display()
+                    ))
+                    .why(err.to_string())
+                    .caused_by(err)
+                })?;
+            }
+        }
+    }
+
     Ok(())
+}
+
+/// A link held back until every regular entry has been extracted.
+enum PendingLink {
+    Symlink { path: PathBuf, target: PathBuf },
+    Hardlink { path: PathBuf, target: PathBuf },
+}
+
+/// Resolves a symlink target and rejects one that leaves `dest`.
+///
+/// `..` is allowed as long as it does not escape: JDK layouts use
+/// `legal/<module>/ADDITIONAL_LICENSE_INFO -> ../../LICENSE`. Symlinks are
+/// created after all regular files, so no later entry can be written through
+/// one, which is what made the textual check sufficient.
+fn resolve_within(dest: &Path, link: &Path, target: &Path) -> Result<PathBuf> {
+    let mut resolved = link.parent().unwrap_or(dest).to_path_buf();
+
+    for component in target.components() {
+        match component {
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(link_escape(link, target, "it is an absolute path"));
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+                if !resolved.starts_with(dest) {
+                    return Err(link_escape(link, target, "`..` leaves the destination"));
+                }
+            }
+            Component::Normal(part) => resolved.push(part),
+        }
+    }
+
+    Ok(resolved)
+}
+
+fn link_escape(link: &Path, target: &Path, why: &str) -> Error {
+    Error::network(format!(
+        "refusing to extract link `{}` -> `{}`",
+        link.display(),
+        target.display()
+    ))
+    .why(format!("the link target is not inside the archive: {why}"))
+    .hint("archives must not escape the extraction directory")
+}
+
+#[cfg(unix)]
+fn create_symlink(target: &Path, path: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, path)
+}
+
+#[cfg(not(unix))]
+fn create_symlink(_target: &Path, _path: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "symbolic links are not supported on this platform",
+    ))
 }
 
 /// Extracts `archive` based on its file name (`.zip` or `.tar.gz`/`.tgz`).
@@ -508,5 +633,102 @@ mod tests {
         assert!(is_executable_entry("tools/foo.exe"));
         assert!(!is_executable_entry("jdk-21/lib/modules"));
         assert!(!is_executable_entry("pkg/readme.txt"));
+    }
+
+    /// Builds a tar.gz with regular files and link entries.
+    fn write_tar_with_links(
+        path: &Path,
+        files: &[(&str, &[u8])],
+        links: &[(&str, &str, bool)],
+    ) -> std::io::Result<()> {
+        let encoder =
+            flate2::write::GzEncoder::new(File::create(path)?, flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+
+        for (name, contents) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_path(name)?;
+            header.set_cksum();
+            builder.append(&header, *contents)?;
+        }
+
+        for (name, target, hard) in links {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(if *hard {
+                tar::EntryType::Link
+            } else {
+                tar::EntryType::Symlink
+            });
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_link_name(target)?;
+            header.set_path(name)?;
+            header.set_cksum();
+            builder.append(&header, std::io::empty())?;
+        }
+
+        builder.into_inner()?.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn tar_gz_keeps_links_that_stay_inside() {
+        // The shape a real Adoptium JDK has: a license file linked up and over.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let archive = dir.path().join("jdk.tar.gz");
+        write_tar_with_links(
+            &archive,
+            &[("LICENSE", b"terms"), ("legal/jdk.jlink/NOTICE", b"notice")],
+            &[
+                (
+                    "legal/jdk.jlink/ADDITIONAL_LICENSE_INFO",
+                    "../../LICENSE",
+                    false,
+                ),
+                ("LICENSE_ALIAS", "LICENSE", true),
+            ],
+        )
+        .expect("tar");
+
+        let out = dir.path().join("out");
+        extract_tar_gz(&archive, &out, DEFAULT_SIZE_CAP)
+            .expect("links inside the destination must be allowed");
+
+        let link = out.join("legal/jdk.jlink/ADDITIONAL_LICENSE_INFO");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("lstat")
+                .file_type()
+                .is_symlink(),
+            "the link must stay a link, not be followed during extraction"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&link).expect("read through the link"),
+            "terms"
+        );
+
+        assert_eq!(
+            std::fs::read_to_string(out.join("LICENSE_ALIAS")).expect("hard link"),
+            "terms"
+        );
+    }
+
+    #[test]
+    fn tar_gz_rejects_a_relative_escape() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let archive = dir.path().join("evil.tar.gz");
+        write_tar_with_links(&archive, &[], &[("evil", "../../etc/passwd", false)]).expect("tar");
+
+        let err = extract_tar_gz(&archive, &dir.path().join("out"), DEFAULT_SIZE_CAP).unwrap_err();
+        assert!(err.summary().contains("refusing to extract link"), "{err}");
+        assert!(
+            err.why_text()
+                .unwrap_or_default()
+                .contains("leaves the destination"),
+            "{err:?}"
+        );
     }
 }

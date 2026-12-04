@@ -38,8 +38,11 @@
 - **The format is decided by content, never by file name**: verified archives are stored as `cache/dlcache/<hash>` with no extension. Dispatching on the suffix broke every JDK install that had to download one, before extraction even started (`unsupported archive format: fa348fb24ac7b275`); the leading magic bytes (`PK\x03\x04`, `1f 8b`) now decide, and an unknown format reports the bytes it actually saw.
 - Extraction (`zip` crate) checks every entry:
   - normalized path must not contain a leading `..` or be absolute;
-  - reject symlinks pointing outside the extraction dir;
   - total-size cap (zip-bomb protection; per-component thresholds, e.g. 2× expected size).
+- **Handling of links** (corrected 2026-12-04): every symlink and hard link used to be refused outright, which contradicted this section's own rule ("reject symlinks pointing outside the extraction dir") and made official JDK tarballs uninstallable — Temurin contains links such as `legal/<module>/ADDITIONAL_LICENSE_INFO -> ../../LICENSE`. The rules now are:
+  - the target must be relative and, resolved component by component, stay inside the extraction directory (`..` is allowed as long as it does not escape);
+  - every link is created only **after all regular entries are extracted**, so an archive cannot use a directory link it created to write later entries through — which is why a textual check plus deferred creation is sufficient here;
+  - absolute targets, escaping `..`, and links inside zip archives (Windows needs extra privileges to create symlinks) are still refused.
 - Extract into a fresh directory under `$ANDX_HOME/tmp/`; never overwrite existing content.
 
 ## 5. Atomic Install Protocol

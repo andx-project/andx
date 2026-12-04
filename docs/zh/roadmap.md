@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入、缓存/SDK 管理、wrapper 分发预置、`--json` 与兼容矩阵在线补充已交付（最新发布 v0.4.1）
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入、缓存/SDK 管理、wrapper 分发预置、`--json` 与兼容矩阵在线补充已交付（最新发布 v0.4.2）
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -483,7 +483,8 @@ andx run           # 安装并启动
 - ✅ `--json` 结构化输出（`info`/`doctor`/`build`/`jdk list`/`sdk list`/`emulator list` 有载荷；所有命令都有结构化错误；stdout 保证单文档）
 - ✅ 兼容矩阵在线补充元数据（**策略 A，2026-12-04 交付**）：保留内置已验证基线；已知组合零网络，只有超出内置覆盖范围的显式 AGP/Gradle 版本才按需查询固定 URL；失败按「有效缓存 → 固定 URL（10s、单次）→ 过期缓存 → 内置基线」降级，失败后 1 小时内退避。远程数据不覆盖已知行、不改变模板默认版本。同时修掉两处缺陷：未知 AGP 曾跳过 Gradle/JDK 独立约束；字符串前缀匹配曾让 `9.50.0` 命中 `9.5`。`doctor` 现在也会把无法解析的 `andx.toml` 报为失败项（此前当成“不是项目”略过，问题因此隐形）。`andx build`/`run` 与 `doctor` 共用同一校验，`doctor --json` 暴露 `source`/`snapshot`/`stale`。详见 toolchain.md §1.1（评审结论 16 的 Phase 2 复核结果）
 - ✅ **`doctor` 对导入项目校验的是默认版本**（2026-12-04 修复，v0.4.0）：`andx init .` 写出的 `andx.toml` 不记录版本，Gradle 文件才是事实源；`build` 每次都重新读取，`doctor` 却一直校验默认值（9.5.3/9.9.3），于是报告了一个项目根本不用的组合。现在 doctor 复用 `effective_manifest`，并顺带修正了其中的提示语：Gradle/JDK 的修法改为引用规则自身的下限/上限（在线规则可能要求高于默认值的版本），compileSdk 超限时提示改为降低 `compile_sdk` 而不是安装一个旧平台。读不出真实版本时报告为失败项，而不是静默回退到默认值。
-- ✅ **首次安装 JDK 必然失败**（2026-12-04 用户报障，同日修复，v0.4.1）：`extract_auto` 按文件名后缀判断归档格式，而下载到的归档存放在 `cache/dlcache/<hash>`（没有扩展名），于是任何需要**下载** JDK 的机器都在解压前失败——`unsupported archive format: fa348fb24ac7b275`。已改为按魔数判定（`PK\x03\x04`、`1f 8b`），未知格式会打印实际读到的首字节。这个 bug 能活到 v0.4.0，是因为 e2e 镜像预装了 `openjdk-21-jdk-headless`，**CI 从未走过 JDK 下载路径**；镜像已移除该包，cold-e2e 现在必须让 andx 自己装出 JDK（脚本会断言 `toolchains/jdk/*/bin/java` 存在），否则失败。
+- ✅ **首次安装 JDK 必然失败**（2026-12-04 用户报障，同日修复，v0.4.2）：两个缺陷叠在一起，都只在"机器上没有任何 JDK"时才暴露。①`extract_auto` 按文件名后缀判断归档格式，而下载到的归档存放在 `cache/dlcache/<hash>`（没有扩展名），于是解压前就失败——`unsupported archive format: fa348fb24ac7b275`；已改为按魔数判定（`PK\x03\x04`、`1f 8b`），未知格式会打印实际读到的首字节。②修好①之后立刻撞上第二个：解压器**一律拒绝**符号链接/硬链接，而 Temurin tarball 里有 `legal/<module>/ADDITIONAL_LICENSE_INFO -> ../../LICENSE` 这类链接；现在只拒绝越界目标，链接延后到普通条目全部解压完成再创建（security.md §4）。这个路径能一路活到 v0.4.0，是因为 e2e 镜像预装了 `openjdk-21-jdk-headless`——**CI 从未走过 JDK 下载路径**；镜像已移除该包，cold-e2e 现在必须让 andx 自己装出 JDK（脚本断言 `toolchains/jdk/*/bin/java` 存在），否则失败。
+- ✅ cold-e2e 失败信息对外可见（v0.4.2）：工作流日志需要带鉴权的 token（公开 API 返回 403），失败原因只有仓库成员看得到。现在把容器输出的尾部作为 `::error` **注解**发布——注解是公开的，这一轮正是靠它定位到"拒绝符号链接"。
 - ✅ 下载进度不再刷屏（v0.4.1）：终端上单行原地刷新（`JDK 21: 47% (94/198 MB)`）；非终端（CI、管道、重定向）只在开始与完成各打印一行。此前每 10% 一行，一个 200 MB 的 JDK 会刷 11 行，且首行与后续行的标签不一致（`JDK 21 (OpenJDK21U-….tar.gz): 0%` 紧跟 `JDK 21: 0%`）。
 - ⬜ **下载没有读超时**（2026-12-04 验证时发现）：HTTP 客户端设的是 `timeout(None)`，对端静默挂住连接时会永久等待——实测 Adoptium 限速后 `.part` 停止增长而进程不退出（只能手动 kill）。reqwest 的 blocking API 不暴露 `read_timeout`，需要「每轮尝试总时限 + 续传」，或把传输放进带看门狗的工作线程。属于网络层语义改动，单独评估，不与本次 hotfix 混发。
 - ⬜ 真实企业代理环境验证（当前只有本地 mock server 覆盖）
