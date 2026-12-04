@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入、缓存/SDK 管理、wrapper 分发预置与 `--json` 已交付（最新发布 v0.3.1）
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入、缓存/SDK 管理、wrapper 分发预置、`--json` 与兼容矩阵在线补充已交付（最新发布 v0.4.0）
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -482,6 +482,7 @@ andx run           # 安装并启动
 - ✅ **`./gradlew` 缺少 SDK 定位**（2026-12-04 验收发现，同日修复）：`andx init` 不写 `local.properties`，`andx build` 靠注入 `ANDROID_HOME` 才能定位 SDK。因此脱离 andx 直接跑 `./gradlew assembleDebug` 会报 `SDK location not found`——与"删除 andx 仍可独立构建"的承诺仍有差距。建议在 `andx build`/`--sync` 解析出 SDK 后写入 `local.properties` 的 `sdk.dir`（保留用户其它键），init 时若 SDK 已存在也写，避免为了写文件而触发下载。
 - ✅ `--json` 结构化输出（`info`/`doctor`/`build`/`jdk list`/`sdk list`/`emulator list` 有载荷；所有命令都有结构化错误；stdout 保证单文档）
 - ✅ 兼容矩阵在线补充元数据（**策略 A，2026-12-04 交付**）：保留内置已验证基线；已知组合零网络，只有超出内置覆盖范围的显式 AGP/Gradle 版本才按需查询固定 URL；失败按「有效缓存 → 固定 URL（10s、单次）→ 过期缓存 → 内置基线」降级，失败后 1 小时内退避。远程数据不覆盖已知行、不改变模板默认版本。同时修掉两处缺陷：未知 AGP 曾跳过 Gradle/JDK 独立约束；字符串前缀匹配曾让 `9.50.0` 命中 `9.5`。`doctor` 现在也会把无法解析的 `andx.toml` 报为失败项（此前当成“不是项目”略过，问题因此隐形）。`andx build`/`run` 与 `doctor` 共用同一校验，`doctor --json` 暴露 `source`/`snapshot`/`stale`。详见 toolchain.md §1.1（评审结论 16 的 Phase 2 复核结果）
+- ✅ **`doctor` 对导入项目校验的是默认版本**（2026-12-04 修复，v0.4.0）：`andx init .` 写出的 `andx.toml` 不记录版本，Gradle 文件才是事实源；`build` 每次都重新读取，`doctor` 却一直校验默认值（9.5.3/9.9.3），于是报告了一个项目根本不用的组合。现在 doctor 复用 `effective_manifest`，并顺带修正了其中的提示语：Gradle/JDK 的修法改为引用规则自身的下限/上限（在线规则可能要求高于默认值的版本），compileSdk 超限时提示改为降低 `compile_sdk` 而不是安装一个旧平台。读不出真实版本时报告为失败项，而不是静默回退到默认值。
 - ⬜ 真实企业代理环境验证（当前只有本地 mock server 覆盖）
 
 ## 5. Phase 3 — 可复现性与依赖 UX

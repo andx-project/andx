@@ -14,6 +14,7 @@ use crate::cli::GlobalOptions;
 use crate::config::{self, AndxManifest};
 use crate::error::{Error, Result};
 use crate::jdk::{self, DetectionContext};
+use crate::project;
 use crate::toolchain;
 use crate::ui::Ui;
 
@@ -130,19 +131,26 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
         Ok(manifest) => (manifest, None),
         Err(err) => (None, Some(err)),
     };
+    // An imported project keeps its versions in the Gradle files, and `build`
+    // re-reads them on every run. Without the same step here, doctor would
+    // validate the defaults instead of the combination the project really uses.
+    let (manifest, versions_error) = match manifest {
+        Some(manifest) if manifest.is_imported() => match imported_versions(&manifest) {
+            Ok(effective) => (Some(effective), None),
+            Err(err) => (Some(manifest), Some(err)),
+        },
+        other => (other, None),
+    };
     let options = opts.toolchain_options(&home)?;
     let mut report = Report::new(ui);
 
     ui.info("andx environment");
 
     if let Some(err) = &manifest_error {
-        report.problem("andx.toml", "andx.toml", err.summary().to_string());
-        if let Some(why) = err.why_text() {
-            ui.info(format!("  {why}"));
-        }
-        if let Some(hint) = err.hint_text() {
-            ui.info(format!("  {hint}"));
-        }
+        report_problem(&mut report, ui, "andx.toml", "andx.toml", err);
+    }
+    if let Some(err) = &versions_error {
+        report_problem(&mut report, ui, "versions", "versions", err);
     }
 
     // OS
@@ -395,6 +403,27 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
     }
 
     Err(err)
+}
+
+/// Resolves the versions an imported project actually builds with.
+fn imported_versions(manifest: &AndxManifest) -> Result<AndxManifest> {
+    let directory = std::env::current_dir()
+        .map_err(|err| Error::project("cannot read the current directory").caused_by(err))?;
+    project::import::effective_manifest(&directory, manifest)
+}
+
+/// Records an error as a failing row and prints its full explanation.
+///
+/// Doctor never aborts on a project problem: the environment checks are still
+/// worth reporting, and a script gating on the exit code learns the tag.
+fn report_problem(report: &mut Report<'_>, ui: &Ui, tag: &'static str, name: &str, err: &Error) {
+    report.problem(tag, name, err.summary().to_string());
+    if let Some(why) = err.why_text() {
+        ui.info(format!("  {why}"));
+    }
+    if let Some(hint) = err.hint_text() {
+        ui.info(format!("  {hint}"));
+    }
 }
 
 /// Loads the project manifest when the current directory is a project.

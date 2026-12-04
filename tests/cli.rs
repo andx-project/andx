@@ -600,6 +600,66 @@ fn known_versions_make_no_metadata_request_even_when_online() {
     assert_eq!(left, 0, "a known combination must leave no fetch trace");
 }
 
+/// Writes a minimal *imported* project: Gradle files plus the manifest.
+///
+/// The Gradle files declare AGP 9.6.0 and compileSdk 36, both different from the
+/// defaults, so a check that used the defaults would be visibly wrong.
+fn write_imported_project(root: &Path) {
+    let write = |relative: &str, contents: &str| {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, contents).expect("write");
+    };
+
+    write(
+        "andx.toml",
+        "andx_version = \"0.0.0\"\n\n[project]\nname = \"existing_app\"\nmode = \"imported\"\napplication_module = \"app\"\n",
+    );
+    write(
+        "settings.gradle.kts",
+        "rootProject.name = \"existing-app\"\ninclude(\":app\")\n",
+    );
+    write(
+        "gradle/libs.versions.toml",
+        "[versions]\nagp = \"9.6.0\"\n\n[plugins]\nandroid-application = { id = \"com.android.application\", version.ref = \"agp\" }\n",
+    );
+    write(
+        "gradle/wrapper/gradle-wrapper.properties",
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.3-bin.zip\n",
+    );
+    write(
+        "app/build.gradle.kts",
+        "plugins {\n    alias(libs.plugins.android.application)\n}\n\n\
+         android {\n    namespace = \"com.example.existing\"\n    compileSdk = 36\n\n\
+         \x20   defaultConfig {\n        applicationId = \"com.example.existing\"\n        minSdk = 24\n    }\n}\n",
+    );
+}
+
+#[test]
+fn doctor_reads_the_real_versions_of_an_imported_project() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    write_imported_project(&work);
+
+    let output = sandbox.run(&work, &["--json", "doctor", "--offline", "--no-install"]);
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&output)).expect("stdout must be valid JSON");
+
+    // The manifest records no versions; these come from the Gradle files.
+    assert_eq!(
+        doc["data"]["compatibility"]["unknown"],
+        serde_json::json!(["AGP 9.6.0"]),
+        "doctor must judge the versions the project actually builds with: {doc}"
+    );
+
+    let checks = doc["data"]["checks"].as_array().expect("checks");
+    let compile_sdk = checks
+        .iter()
+        .find(|check| check["name"] == "compileSdk")
+        .expect("compileSdk row");
+    assert_eq!(compile_sdk["detail"], serde_json::json!("36"));
+}
+
 #[test]
 fn doctor_reports_a_version_this_release_cannot_judge() {
     let sandbox = Sandbox::new();
