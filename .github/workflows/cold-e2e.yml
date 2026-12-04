@@ -73,3 +73,16 @@ jobs:
           report "app-debug.apk"
           report "e2e passed"
           report "the run step will be skipped"
+
+      # Workflow logs need an authenticated token (the public API answers 403),
+      # so a failure used to be visible only to people with repository access.
+      # Annotations are public: publish the tail of the container output.
+      - name: Report the failure
+        if: failure()
+        run: |
+          if [ -s /tmp/e2e.log ]; then
+            message=$(tail -n 30 /tmp/e2e.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=cold-e2e::${message}"
+          else
+            echo "::error title=cold-e2e::the container run produced no log"
+          fi
