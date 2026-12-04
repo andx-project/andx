@@ -115,6 +115,7 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
 
     ui.step(1, 3, "resolving the toolchain");
     let environment = toolchain::resolve(&manifest, home.clone(), &options, ui)?;
+    record_sdk_location(ui, &cwd, environment.sdk.root.path());
 
     ui.step(2, 3, "ensuring the Gradle distribution");
     let downloader = options.downloader(&home)?;
@@ -167,6 +168,25 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
     };
 
     Ok(Built { environment, apk })
+}
+
+/// Records the SDK path Gradle needs when andx is not the one running the build.
+///
+/// andx injects `ANDROID_HOME`, so its own builds always find the SDK; Gradle
+/// alone reads `sdk.dir` from `local.properties` (`src/project/local_properties.rs`).
+/// Never fatal: the project is buildable at this point either way.
+fn record_sdk_location(ui: &Ui, project_dir: &Path, sdk_root: &Path) {
+    match project::local_properties::write_sdk_dir(project_dir, sdk_root) {
+        Ok(true) => ui.debug(format!(
+            "recorded sdk.dir in {}",
+            project::local_properties::FILE
+        )),
+        Ok(false) => {}
+        Err(err) => ui.warn(format!(
+            "could not record sdk.dir for ./gradlew: {}",
+            err.summary()
+        )),
+    }
 }
 
 /// Fails when managed Gradle regions disagree with `andx.toml`.

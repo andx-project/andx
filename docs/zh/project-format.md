@@ -76,6 +76,7 @@ hello/
 │   ├── libs.versions.toml        # version catalog
 │   └── wrapper/                  # andx init 时由 gradle wrapper 任务生成
 ├── gradlew / gradlew.bat
+├── local.properties              # sdk.dir：让 ./gradlew 自己找到 SDK（机器相关，别提交）
 └── app/
     ├── build.gradle.kts
     └── src/
@@ -133,6 +134,10 @@ hello/
 | `Stale` | 受管区域存在但与 `andx.toml` 渲染结果不同 | 报错，退出码 1 | 只重写受管区域，其余字节不动 |
 | `MarkersMissing` | 文件存在但 `managed-begin/end` 标记缺失 | 报错，退出码 1 | 用模板重建整个文件；`app/build.gradle.kts` 的 `dependencies` 块从原文件沿用 |
 | `Missing` | andx 生成的文件已不存在 | 报错，退出码 1 | 按模板重新生成（无内容可备份，不写 `*.andx-bak`） |
+
+`local.properties` 不属于受管文件：它是机器相关的，andx 只维护 `sdk.dir` 一行（其余键、注释、空行原样保留，重复的 `sdk.dir` 会合并，位置保持在用户写的那一处）。写入时机是 `andx build`/`run` 解析出 SDK 之后，以及 `init`/`--sync` 在 SDK 已安装时；没有 SDK 时不会为了写这一行而触发下载。
+
+为什么需要它：`andx build` 靠注入 `ANDROID_HOME` 定位 SDK，而 Gradle 单独运行时读的正是 `local.properties` 的 `sdk.dir`。没有这个文件，脱离 andx 直接跑 `./gradlew assembleDebug` 会报 `SDK location not found`——"删除 andx 仍可构建"就不成立。注意该值是 andx 管理的那份 SDK（`$ANDX_HOME/toolchains/android-sdk`）或 `ANDROID_HOME` 指向的 SDK；如果连 `~/.andx` 一起删除，需要把它改指向其它 SDK。
 
 重建会先写 `*.andx-bak` 备份，因此手工改动仍可找回。受管文件特指 `settings.gradle.kts`、`build.gradle.kts`、`gradle.properties`、`gradle/libs.versions.toml`、`app/build.gradle.kts` 五个；`AndroidManifest.xml` 与 `MainActivity.kt` 生成一次后归用户所有，删除它们不会被视为漂移（由构建自身报错）。
 

@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入、缓存/SDK 管理、wrapper 分发预置与 `--json` 已交付（最新发布 v0.3.0）
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入、缓存/SDK 管理、wrapper 分发预置与 `--json` 已交付（最新发布 v0.3.1）
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -416,6 +416,48 @@ $ andx --json doctor --no-install        # 无 SDK
 
 测试：271 单元 + 34 CLI（新增单文档、`doctor` 失败仍带检查、stdout 无人类文本、失败文档四段式等用例）。
 
+### `local.properties`：让 `./gradlew` 自己找到 SDK（2026-12-04）
+
+上一轮验收无网络 `./gradlew assembleDebug` 时撞到的第一个错误不是依赖，而是：
+
+```text
+> SDK location not found. Define ANDROID_HOME or set sdk.dir at …/local.properties
+```
+
+`andx build` 靠注入 `ANDROID_HOME` 定位 SDK，Gradle 单独运行时读的却是 `local.properties` 的 `sdk.dir`。文件不存在，"删除 andx 仍可构建"就只对了一半。
+
+实现只维护一行：
+
+| 决定 | 理由 |
+|---|---|
+| 只写 `sdk.dir`，其余（注释、`ndk.dir`、空行）逐字保留 | 这是用户/Android Studio 的文件，andx 只是在里面记一个路径 |
+| 值已匹配就不重写 | 反复构建不该改动 mtime；`--sync` 连跑两次实测文件未变 |
+| 首次出现的位置保持不变，重复的 `sdk.dir` 合并 | Gradle 只认一行，残留的行只会误导人 |
+| 值按 Java properties 转义（`\`、`:`） | Windows 的 `C:\Users\…\Sdk` 不转义会解析错 |
+| 只在 SDK 已可用时写 | 创建项目不该为了写一行而下载 SDK |
+| 写入失败只警告 | 此时项目已可构建，这是便利而非前提 |
+
+SDK 选择逻辑也顺手统一了：`init` 原先用 `android_sdk::detect()` 的**第一个候选**（可能是 `~/Android/Sdk`），而 `andx build` 用的是 `ANDROID_HOME` 或 andx 管理的那份（`select()` 的排序不同）。现在两者共用 `toolchain::sdk_root()`，写进 `local.properties` 的必然是构建真正使用的那份——否则 wrapper 会用另一份 SDK，问题更隐蔽。
+
+验收（真实构建，非 mock）：
+
+```text
+$ andx init hello            # SDK 已装
+sdk.dir:    /home/rwen/.andx/toolchains/android-sdk (local.properties)
+
+$ rm local.properties && env -u ANDROID_HOME ./gradlew assembleDebug
+> SDK location not found …                              # 反证：确实需要这个文件
+
+$ andx build                 # 恢复 sdk.dir，保留用户原有的 ndk.dir 与注释
+$ env -u ANDROID_HOME ./gradlew assembleDebug
+BUILD SUCCESSFUL in 1s
+
+$ unshare -n … ./gradlew assembleDebug    # 无网络、无 ANDROID_HOME
+BUILD SUCCESSFUL in 13s
+```
+
+测试：281 单元 + 34 CLI（新增 10 个 `local.properties` 用例：创建、保留用户键、原地替换、幂等、Windows 转义、无末尾换行、冒号写法、`sdk.dir.extra` 不被误认、重复合并、SDK 迁移后跟随）。
+
 ### MVP 验收标准（干净 Linux 机器，无需 Android Studio）
 
 ```bash
@@ -437,7 +479,7 @@ andx run           # 安装并启动
   - ⚠️ 仍适用（本轮实测发现）：删除 `toolchains/gradle/<v>` 时若该版本的 Gradle **daemon 仍在运行**，后续构建会因 daemon 持有已删除分发的 classpath 而报 `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`。删除类命令必须先停掉对应 daemon（`gradle --stop`）或拒绝删除正在使用的工具链。
 - ✅ `andx init .` 导入已有项目（生成 6 行 `andx.toml`，Gradle 仍是事实源；本轮交付）
 - ✅ wrapper dists 预置（`andx init`/`--sync` 把已校验分发放进 wrapper 的 home；离线 `./gradlew` 实测通过）
-- ⬜ **`./gradlew` 缺少 SDK 定位**（2026-12-04 验收发现）：`andx init` 不写 `local.properties`，`andx build` 靠注入 `ANDROID_HOME` 才能定位 SDK。因此脱离 andx 直接跑 `./gradlew assembleDebug` 会报 `SDK location not found`——与"删除 andx 仍可独立构建"的承诺仍有差距。建议在 `andx build`/`--sync` 解析出 SDK 后写入 `local.properties` 的 `sdk.dir`（保留用户其它键），init 时若 SDK 已存在也写，避免为了写文件而触发下载。
+- ✅ **`./gradlew` 缺少 SDK 定位**（2026-12-04 验收发现，同日修复）：`andx init` 不写 `local.properties`，`andx build` 靠注入 `ANDROID_HOME` 才能定位 SDK。因此脱离 andx 直接跑 `./gradlew assembleDebug` 会报 `SDK location not found`——与"删除 andx 仍可独立构建"的承诺仍有差距。建议在 `andx build`/`--sync` 解析出 SDK 后写入 `local.properties` 的 `sdk.dir`（保留用户其它键），init 时若 SDK 已存在也写，避免为了写文件而触发下载。
 - ✅ `--json` 结构化输出（`info`/`doctor`/`build`/`jdk list`/`sdk list`/`emulator list` 有载荷；所有命令都有结构化错误；stdout 保证单文档）
 - ⬜ 兼容矩阵在线元数据（替代 Phase 1 硬编码，评审结论 16）
 - ⬜ 真实企业代理环境验证（当前只有本地 mock server 覆盖）

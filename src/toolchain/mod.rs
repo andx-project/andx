@@ -100,6 +100,18 @@ impl Environment {
     }
 }
 
+/// The SDK root a build uses: an explicit `ANDROID_HOME`, else the managed one.
+///
+/// Returns the root and whether it came from the environment. Shared with
+/// commands that must report the SDK location without installing anything
+/// (`andx init` writes it into `local.properties`).
+pub fn sdk_root(home: &AndxHome) -> (SdkRoot, bool) {
+    match android_sdk::env_sdk_root() {
+        Some(root) => (root, true),
+        None => (SdkRoot::at(home.android_sdk()), false),
+    }
+}
+
 /// Ensures a usable JDK, installing Adoptium Temurin when permitted.
 pub fn ensure_jdk(
     home: &AndxHome,
@@ -185,10 +197,7 @@ pub fn ensure_sdk(
     options: &Options,
     ui: &Ui,
 ) -> Result<SdkInstallation> {
-    let (root, explicit) = match android_sdk::env_sdk_root() {
-        Some(root) => (root, true),
-        None => (SdkRoot::at(home.android_sdk()), false),
-    };
+    let (root, explicit) = sdk_root(home);
 
     let sdk = if let Some(cli) = android_sdk::SdkCli::detect(root.path()) {
         SdkInstallation {

@@ -16,6 +16,7 @@ use crate::error::{Error, Result};
 
 pub mod discover;
 pub mod import;
+pub mod local_properties;
 
 /// Files this module generates, relative to the project root.
 pub const GENERATED_FILES: &[&str] = &[

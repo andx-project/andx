@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's import, cache/SDK management, wrapper pre-seeding and `--json` delivered (latest release v0.3.0)
+> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's import, cache/SDK management, wrapper pre-seeding and `--json` delivered (latest release v0.3.1)
 > Related docs: all docs/
 
 ## 1. Phase Overview
@@ -415,6 +415,48 @@ $ andx --json doctor --no-install        # no SDK
 Rules: `schema` only bumps on breaking changes; `command` is the top-level name; success carries `data`, failure carries `error`, and `data` is optional on failure. Commands without a payload return `data:{}`, yet structured errors still apply to them.
 
 Tests: 271 unit + 34 CLI (single document, `doctor` checks on failure, no human text on stdout, the four-part failure document).
+### `local.properties`: Letting `./gradlew` Find the SDK Alone (2026-12-04)
+
+The first error from the previous round's offline `./gradlew assembleDebug` was not a dependency but this:
+
+```text
+> SDK location not found. Define ANDROID_HOME or set sdk.dir at …/local.properties
+```
+
+`andx build` locates the SDK by injecting `ANDROID_HOME`; Gradle on its own reads `sdk.dir` from `local.properties`. Without the file, "still builds after deleting andx" was only half true.
+
+The implementation maintains exactly one line:
+
+| Decision | Rationale |
+|---|---|
+| Write only `sdk.dir`; keep comments, `ndk.dir` and blank lines verbatim | The file belongs to the user (or Android Studio); andx just records a path in it |
+| Do not rewrite a matching value | Repeated builds must not churn the mtime; two `--sync` runs left the file untouched |
+| Keep the first occurrence in place, merge duplicates | Gradle reads one line; leftovers only mislead |
+| Escape the value as Java properties (`\\`, `:`) | `C:\\Users\\…\\Sdk` parses wrongly otherwise |
+| Write only when the SDK is already usable | Creating a project must not download an SDK to write one line |
+| A write failure is a warning | The project is buildable by then; the file is a convenience, not a precondition |
+
+The SDK selection was unified as a side effect: `init` previously took the **first** `android_sdk::detect()` candidate (possibly `~/Android/Sdk`), while `andx build` uses `ANDROID_HOME` or the andx-managed SDK (`select()` orders differently). Both now share `toolchain::sdk_root()`, so the recorded path is always the one the build actually uses — otherwise the wrapper would silently build against a different SDK.
+
+Verification (real builds, no mocks):
+
+```text
+$ andx init hello            # SDK already installed
+sdk.dir:    /home/rwen/.andx/toolchains/android-sdk (local.properties)
+
+$ rm local.properties && env -u ANDROID_HOME ./gradlew assembleDebug
+> SDK location not found …                              # counterfactual: the file is required
+
+$ andx build                 # restores sdk.dir, keeps the user's ndk.dir and comment
+$ env -u ANDROID_HOME ./gradlew assembleDebug
+BUILD SUCCESSFUL in 1s
+
+$ unshare -n … ./gradlew assembleDebug    # no network, no ANDROID_HOME
+BUILD SUCCESSFUL in 13s
+```
+
+Tests: 281 unit + 34 CLI (ten new `local.properties` cases: creation, preserving user keys, in-place replacement, idempotency, Windows escaping, missing trailing newline, colon syntax, `sdk.dir.extra` not misread, duplicate merging, following a moved SDK).
+
 ### MVP Acceptance (clean Linux machine, no Android Studio)
 
 ```bash
@@ -436,7 +478,7 @@ Status check (2026-12-03) so nothing gets rebuilt twice:
   - ⚠️ Still applies (found by real-run testing): deleting `toolchains/gradle/<v>` while that version's Gradle **daemon is still running** breaks the next build with `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`, because the daemon still holds the classpath of the deleted distribution. Removal commands must stop the daemon first (`gradle --stop`) or refuse to delete a toolchain in use.
 - ✅ `andx init .` imports an existing project (writes a 6-line `andx.toml`; Gradle stays the source of truth; delivered in this round)
 - ✅ wrapper dists pre-seeding (`andx init`/`--sync` place the verified distribution in the wrapper's home; offline `./gradlew` verified)
-- ⬜ **`./gradlew` cannot locate the SDK** (found during 2026-12-04 verification): `andx init` writes no `local.properties`, and `andx build` only works because it injects `ANDROID_HOME`. Running `./gradlew assembleDebug` outside andx therefore fails with `SDK location not found` — still short of "the project builds after deleting andx". Proposal: once `andx build`/`--sync` has resolved the SDK, write `sdk.dir` into `local.properties` (preserving other keys); write it at init only when the SDK already exists, so creating a project never triggers a download for this.
+- ✅ **`./gradlew` could not locate the SDK** (found during 2026-12-04 verification, fixed the same day): `andx init` writes no `local.properties`, and `andx build` only works because it injects `ANDROID_HOME`. Running `./gradlew assembleDebug` outside andx therefore fails with `SDK location not found` — still short of "the project builds after deleting andx". Proposal: once `andx build`/`--sync` has resolved the SDK, write `sdk.dir` into `local.properties` (preserving other keys); write it at init only when the SDK already exists, so creating a project never triggers a download for this.
 - ✅ `--json` structured output (payloads for `info`/`doctor`/`build`/`jdk list`/`sdk list`/`emulator list`; structured errors everywhere; stdout guaranteed to hold one document)
 - ⬜ online compatibility-matrix metadata (replacing the Phase 1 hardcoding, review conclusion 16)
 - ⬜ real corporate-proxy verification (currently only a local mock server)

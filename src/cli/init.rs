@@ -62,6 +62,7 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions, name: Option<String>, sync: bool) 
     ));
 
     generate_wrapper(ui, opts, &target, &manifest)?;
+    record_existing_sdk(ui, &target);
 
     ui.success("next step: cd into the project and run `andx build`");
     Ok(())
@@ -96,6 +97,7 @@ fn run_sync(ui: &Ui, opts: &GlobalOptions, cwd: &Path) -> Result<()> {
     {
         seed_wrapper_cache(ui, &home, &manifest, &options);
     }
+    record_existing_sdk(ui, cwd);
 
     if changed.is_empty() {
         ui.success("project files are already up to date");
@@ -189,6 +191,37 @@ fn generate_wrapper(
 
     seed_wrapper_cache(ui, &home, manifest, &options);
     Ok(())
+}
+
+/// Records `sdk.dir` when an SDK is already installed.
+///
+/// Detection only: creating a project must never download an SDK just to write
+/// one line. When nothing is installed the first `andx build` records it.
+fn record_existing_sdk(ui: &Ui, project_dir: &Path) {
+    let Ok(home) = AndxHome::resolve() else {
+        return;
+    };
+
+    // Same root a build would pick, but detection only: creating a project must
+    // never download an SDK just to write one line.
+    let (root, _explicit) = toolchain::sdk_root(&home);
+    if crate::android_sdk::SdkCli::detect(root.path()).is_none() {
+        ui.debug("no SDK installed yet; the first build records sdk.dir");
+        return;
+    }
+
+    match project::local_properties::write_sdk_dir(project_dir, root.path()) {
+        Ok(true) => ui.info(format!(
+            "sdk.dir:    {} ({})",
+            root.path().display(),
+            project::local_properties::FILE
+        )),
+        Ok(false) => {}
+        Err(err) => ui.warn(format!(
+            "could not record sdk.dir for ./gradlew: {}",
+            err.summary()
+        )),
+    }
 }
 
 /// Pre-places the verified distribution where `./gradlew` looks for it.
