@@ -1,8 +1,11 @@
 # Clean-machine end-to-end check for andx.
 #
-# The image intentionally contains nothing but curl, a shell and a JDK: no
+# The image intentionally contains nothing but curl and a shell: no JDK, no
 # Android SDK, no Gradle, no Android Studio. That is the acceptance environment
-# described in TARGET.md §22.
+# described in TARGET.md §22 — and it is the only way the *download* paths get
+# exercised. An older image pre-installed openjdk-21, so `andx` always found a
+# JDK and never had to install one; a name-based archive dispatch bug therefore
+# survived every run (`unsupported archive format: fa348fb24ac7b275`).
 
 # Base image is overridable so a registry mirror can be used:
 #   podman build --build-arg BASE_IMAGE=<mirror>/library/debian:trixie-slim ...
@@ -28,7 +31,6 @@ RUN apt-get update \
         ca-certificates \
         curl \
         unzip \
-        openjdk-21-jdk-headless \
     && if [ "$EMULATOR_RUNTIME" = "1" ]; then \
         apt-get install -y --no-install-recommends \
             libpulse0 \

@@ -123,6 +123,15 @@ $engine run --rm --name "$container" \
         echo "--- andx init hello"
         andx init hello
 
+        # The image has no JDK, so `init` had to download and extract one. This
+        # is the path that used to fail because verified archives are cached
+        # under a hash with no extension.
+        echo "--- andx installed its own JDK"
+        if ! ls "$ANDX_HOME"/toolchains/jdk/*/bin/java >/dev/null 2>&1; then
+            echo "error: andx did not install a JDK although the image has none" >&2
+            exit 1
+        fi
+
         echo "--- andx build"
         cd hello
         andx build

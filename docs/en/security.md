@@ -35,6 +35,7 @@
 ## 4. Archive Extraction Safety
 
 - Supported archives: `.zip` (SDK/JDK/Gradle official artifacts are zip; JDK also offers `.tar.gz` as an alternative).
+- **The format is decided by content, never by file name**: verified archives are stored as `cache/dlcache/<hash>` with no extension. Dispatching on the suffix broke every JDK install that had to download one, before extraction even started (`unsupported archive format: fa348fb24ac7b275`); the leading magic bytes (`PK\x03\x04`, `1f 8b`) now decide, and an unknown format reports the bytes it actually saw.
 - Extraction (`zip` crate) checks every entry:
   - normalized path must not contain a leading `..` or be absolute;
   - reject symlinks pointing outside the extraction dir;

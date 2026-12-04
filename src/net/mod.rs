@@ -6,7 +6,7 @@
 //! `docs/networking.md`.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -717,23 +717,48 @@ fn promote(part: &Path, cached: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests;
 
-/// Prints percentage lines to stderr for long transfers.
+/// Progress for large downloads.
 ///
-/// `networking.md` §5 asks for plain percentage output in the MVP rather than a
-/// progress-bar dependency.
+/// `networking.md` §5 asks for percentage output without a progress-bar
+/// dependency. On a terminal the line is rewritten in place, so a 200 MB JDK
+/// costs one line instead of eleven. When stderr is not a terminal (CI logs,
+/// pipes, redirection) rewriting would be unreadable, so it prints the size once
+/// and the completion once.
 pub struct PercentProgress {
     label: String,
-    last_decile: std::sync::atomic::AtomicU8,
     enabled: bool,
+    /// Rewrite a single line rather than appending to a scrolling log.
+    interactive: bool,
+    /// Last percentage drawn, so the same number is not redrawn.
+    last_percent: std::sync::atomic::AtomicU8,
+    /// Width of the last drawn line, used to erase a shorter replacement.
+    line_width: std::sync::atomic::AtomicUsize,
 }
 
 impl PercentProgress {
     pub fn new(label: impl Into<String>, enabled: bool) -> Self {
         Self {
             label: label.into(),
-            last_decile: std::sync::atomic::AtomicU8::new(u8::MAX),
             enabled,
+            interactive: std::io::stderr().is_terminal(),
+            last_percent: std::sync::atomic::AtomicU8::new(u8::MAX),
+            line_width: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Draws `text` over the current line, blanking what the previous one left.
+    fn draw(&self, text: &str) {
+        use std::sync::atomic::Ordering;
+
+        let line = format!("  {text}");
+        let width = self.line_width.load(Ordering::Relaxed);
+        let padding = width.saturating_sub(line.chars().count());
+
+        let mut stderr = std::io::stderr();
+        let _ = write!(stderr, "\r{line}{}", " ".repeat(padding));
+        let _ = stderr.flush();
+        self.line_width
+            .store(line.chars().count(), Ordering::Relaxed);
     }
 }
 
@@ -742,39 +767,66 @@ impl Progress for PercentProgress {
         if !self.enabled {
             return;
         }
-        match total {
-            Some(bytes) => eprintln!("  {label}: 0% ({} MB)", bytes / 1_048_576),
-            None => eprintln!("  {label}: starting"),
+        self.last_percent
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+
+        // The request label names the artifact; later frames use the short one.
+        match (self.interactive, total) {
+            (true, Some(bytes)) => self.draw(&format!("{label}: 0% ({} MB)", bytes / 1_048_576)),
+            (true, None) => self.draw(label),
+            (false, Some(bytes)) => eprintln!("  {label}: {} MB", bytes / 1_048_576),
+            (false, None) => eprintln!("  {label}"),
         }
     }
 
     fn advance(&self, downloaded: u64, total: Option<u64>) {
-        if !self.enabled {
+        // Without a terminal there is nothing to rewrite, and a line per
+        // percent would be exactly the noise this replaced.
+        if !self.enabled || !self.interactive {
             return;
         }
-        let Some(total) = total else { return };
-        if total == 0 {
+        let Some(total) = total.filter(|total| *total > 0) else {
             return;
-        }
+        };
+
         let percent = (downloaded.saturating_mul(100) / total).min(100) as u8;
-        let decile = percent / 10;
         let previous = self
-            .last_decile
-            .swap(decile, std::sync::atomic::Ordering::Relaxed);
-        if previous != decile {
-            eprintln!("  {}: {percent}%", self.label);
+            .last_percent
+            .swap(percent, std::sync::atomic::Ordering::Relaxed);
+        if previous == percent {
+            return;
         }
+
+        self.draw(&format!(
+            "{}: {percent}% ({}/{} MB)",
+            self.label,
+            downloaded / 1_048_576,
+            total / 1_048_576
+        ));
     }
 
     fn finish(&self) {
-        if self.enabled {
+        if !self.enabled {
+            return;
+        }
+        if self.interactive {
+            self.draw(&format!("{}: done", self.label));
+            eprintln!();
+        } else {
             eprintln!("  {}: done", self.label);
         }
     }
 
     fn note(&self, message: &str) {
-        if self.enabled {
-            eprintln!("  {message}");
+        if !self.enabled {
+            return;
         }
+        // A notice must not be spliced into a half-written progress line.
+        if self.interactive && self.line_width.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            eprintln!();
+            self.line_width
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        eprintln!("  {message}");
     }
 }

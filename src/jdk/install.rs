@@ -337,7 +337,12 @@ mod tests {
         home.ensure_layout().expect("layout");
 
         // Build a fake JDK tarball whose bin/java reports 21.
-        let archive_path = dir.path().join("jdk21.tar.gz");
+        //
+        // The name is the production shape on purpose: `Downloader::fetch`
+        // returns `cache/dlcache/<hash>` with no extension, and dispatching on
+        // that name rejected every JDK that had to be downloaded
+        // (`unsupported archive format: fa348fb24ac7b275`).
+        let archive_path = home.dlcache().join("fa348fb24ac7b275");
         let script = "#!/bin/sh\necho 'openjdk version \"21.0.9\"' 1>&2\nexit 0\n";
         let file = std::fs::File::create(&archive_path).expect("create");
         let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());

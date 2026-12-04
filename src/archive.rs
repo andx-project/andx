@@ -165,21 +165,74 @@ pub fn extract_tar_gz(archive: &Path, dest: &Path, size_cap: u64) -> Result<()> 
 }
 
 /// Extracts `archive` based on its file name (`.zip` or `.tar.gz`/`.tgz`).
+/// Archive kinds andx understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Zip,
+    TarGz,
+}
+
+/// Extracts `archive` into `dest`, deciding the format by its **contents**.
+///
+/// Never by the file name: verified downloads live in the cache under a hash
+/// with no extension (`cache/dlcache/fa348fb24ac7b275`), so name-based dispatch
+/// rejected every JDK install that had to download one
+/// (`unsupported archive format: fa348fb24ac7b275`).
 pub fn extract_auto(archive: &Path, dest: &Path, size_cap: u64) -> Result<()> {
-    let name = archive
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    if name.ends_with(".zip") {
-        extract_zip(archive, dest, size_cap)
-    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        extract_tar_gz(archive, dest, size_cap)
+    match sniff(archive)? {
+        Format::Zip => extract_zip(archive, dest, size_cap),
+        Format::TarGz => extract_tar_gz(archive, dest, size_cap),
+    }
+}
+
+/// Reads the leading magic bytes and names the format.
+fn sniff(archive: &Path) -> Result<Format> {
+    use std::io::Read;
+
+    let mut file = File::open(archive).map_err(|err| Error::io(archive, err))?;
+    let mut head = [0_u8; 4];
+    let mut filled = 0;
+    while filled < head.len() {
+        let read = file
+            .read(&mut head[filled..])
+            .map_err(|err| Error::io(archive, err))?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    let head = &head[..filled];
+
+    // Empty (PK\x05\x06) and spanned (PK\x07\x08) zip archives start differently.
+    if head.starts_with(b"PK\x03\x04")
+        || head.starts_with(b"PK\x05\x06")
+        || head.starts_with(b"PK\x07\x08")
+    {
+        return Ok(Format::Zip);
+    }
+    if head.starts_with(&[0x1f, 0x8b]) {
+        return Ok(Format::TarGz);
+    }
+
+    Err(Error::internal(format!(
+        "{} is not a zip or tar.gz archive",
+        archive.display()
+    ))
+    .why(format!("its first bytes are {}", hex(head)))
+    .hint("the download may be corrupt or from an unexpected source; delete it and retry"))
+}
+
+/// Lowercase hex of a byte slice, for "show me what you actually got".
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    if out.is_empty() {
+        "none".to_string()
     } else {
-        Err(
-            Error::internal(format!("unsupported archive format: {name}"))
-                .why("andx handles .zip and .tar.gz only")
-                .hint("report this as a bug"),
-        )
+        out
     }
 }
 
@@ -410,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_auto_dispatches_on_extension() {
+    fn extract_auto_dispatches_on_content_not_name() {
         let dir = tempfile::tempdir().expect("tempdir");
 
         let zip_path = dir.path().join("a.zip");
@@ -424,7 +477,28 @@ mod tests {
         let unknown = dir.path().join("a.rar");
         std::fs::write(&unknown, b"x").expect("write");
         let err = extract_auto(&unknown, &dir.path().join("r"), DEFAULT_SIZE_CAP).unwrap_err();
-        assert!(err.summary().contains("unsupported archive format"));
+        assert!(err.summary().contains("not a zip or tar.gz"), "{err}");
+        assert!(err.why_text().unwrap_or_default().contains("78"), "{err:?}");
+    }
+
+    #[test]
+    fn an_extensionless_cache_name_still_extracts() {
+        // Regression: downloads are cached as `cache/dlcache/<hash>`, so every
+        // JDK install that actually had to download one failed here with
+        // `unsupported archive format: fa348fb24ac7b275`.
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let cached = dir.path().join("fa348fb24ac7b275");
+        write_test_tar_gz(&cached, &[("jdk-21/bin/java", b"#!/bin/sh\n")]).expect("tar");
+        let out = dir.path().join("jdk");
+        extract_auto(&cached, &out, DEFAULT_SIZE_CAP).expect("extensionless tar.gz");
+
+        assert!(out.join("jdk-21/bin/java").is_file(), "extracted tree");
+
+        let cached_zip = dir.path().join("0123456789abcdef");
+        write_test_zip(&cached_zip, &[("gradle", b"#!/bin/sh\n")]).expect("zip");
+        extract_auto(&cached_zip, &dir.path().join("gradle"), DEFAULT_SIZE_CAP)
+            .expect("extensionless zip");
     }
 
     #[test]

@@ -468,3 +468,63 @@ fn proxy_config_reads_environment_case_insensitively() {
 
     assert!(ProxyConfig::default().is_empty());
 }
+
+/// A progress reporter with a fixed interactivity, so the decision is testable
+/// without depending on whether the test runner has a terminal.
+fn progress(label: &str, interactive: bool) -> PercentProgress {
+    use std::sync::atomic::{AtomicU8, AtomicUsize};
+
+    PercentProgress {
+        label: label.to_string(),
+        enabled: true,
+        interactive,
+        last_percent: AtomicU8::new(u8::MAX),
+        line_width: AtomicUsize::new(0),
+    }
+}
+
+#[test]
+fn without_a_terminal_only_the_start_and_finish_lines_are_written() {
+    use std::sync::atomic::Ordering;
+
+    let progress = progress("JDK 21", false);
+    progress.start(
+        "JDK 21 (OpenJDK21U-jdk_x64_linux_hotspot.tar.gz)",
+        Some(198 << 20),
+    );
+
+    // Every tenth of a 198 MB download: previously eleven lines, now none.
+    for step in 1..=10 {
+        progress.advance(step * 19_800_000, Some(198 << 20));
+    }
+
+    assert_eq!(
+        progress.line_width.load(Ordering::Relaxed),
+        0,
+        "no in-place drawing without a terminal"
+    );
+    progress.finish();
+}
+
+#[test]
+fn a_terminal_redraws_only_when_the_percentage_changes() {
+    use std::sync::atomic::Ordering;
+
+    let progress = progress("JDK 21", true);
+    progress.start("JDK 21", Some(100));
+
+    progress.advance(1, Some(100));
+    let width = progress.line_width.load(Ordering::Relaxed);
+    assert!(width > 0, "the first frame must be drawn");
+
+    progress.advance(1, Some(100));
+    assert_eq!(
+        progress.line_width.load(Ordering::Relaxed),
+        width,
+        "the same percentage must not be redrawn"
+    );
+
+    progress.advance(50, Some(100));
+    assert!(progress.line_width.load(Ordering::Relaxed) > 0);
+    progress.finish();
+}

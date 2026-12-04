@@ -67,6 +67,7 @@ jobs:
           }
           report "statically linked"
           report "Gradle wrapper generated"
+          report "andx installed its own JDK"
           report "command-line tools installed"
           report "BUILD SUCCESSFUL"
           report "app-debug.apk"
