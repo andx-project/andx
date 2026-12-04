@@ -370,7 +370,9 @@ fn write_cache(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
     }
-    let staging = path.with_extension("tmp");
+    // Per-process name: two concurrent refreshes must not truncate each other's
+    // staging file before either gets to rename it.
+    let staging = path.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&staging, bytes).map_err(|err| Error::io(&staging, err))?;
     std::fs::rename(&staging, path).map_err(|err| {
         let _ = std::fs::remove_file(&staging);

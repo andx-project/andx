@@ -263,10 +263,9 @@ pub fn check_with(
                 ))
                 .why("Gradle refuses to start when the JDK is newer than it supports")
                 .fixable(format!("install JDK {max} or older"))
-                .hint(format!(
-                    "set [jdk] version = \"{}\" and run andx build",
-                    crate::config::model::defaults::JDK_VERSION
-                )));
+                // The ceiling itself, not the default: an online rule may
+                // bound this Gradle below the default JDK.
+                .hint(format!("set [jdk] version = \"{max}\" and run andx build")));
             }
             Some(_) => {}
             None => check.unknown.push(Unknown {
@@ -340,10 +339,9 @@ fn check_agp_row(
         ))
         .why(rule.origin.describe())
         .fixable(format!("use Gradle {min_gradle} or newer"))
-        .hint(format!(
-            "set [gradle] version = \"{}\"",
-            crate::config::model::defaults::GRADLE_VERSION
-        )));
+        // The rule's own minimum, not the default: an online rule for a newer
+        // AGP may require a Gradle above the one this release ships with.
+        .hint(format!("set [gradle] version = \"{min_gradle}\"")));
     }
 
     if compile_sdk.major() > rule.max_api {
@@ -352,7 +350,12 @@ fn check_agp_row(
             rule.max_api
         ))
         .why(rule.origin.describe())
-        .hint(format!("andx sdk install {}", rule.max_api)));
+        // Lowering compileSdk is the fix; installing an older platform alone
+        // changes nothing the build compiles against.
+        .hint(format!(
+            "set [android] compile_sdk = {} (andx sdk install {})",
+            rule.max_api, rule.max_api
+        )));
     }
 
     // JDK bounds only apply to a pinned feature version.
@@ -510,6 +513,33 @@ mod tests {
         assert!(
             err.why_text().unwrap_or_default().contains("snapshot"),
             "the built-in rule must be attributed to the snapshot: {err:?}"
+        );
+    }
+
+    #[test]
+    fn hints_quote_the_rule_not_the_default() {
+        // An online rule for a newer AGP can demand a Gradle above the one this
+        // release ships with; suggesting the default would not fix anything.
+        let mut rules = online(&[("9.6", "10.0.0", 25, 38)]);
+        rules.gradle_max_jdk = vec![((9, 6), 22)];
+
+        let err = check_with("9.6.0", "9.9.3", "21", api(37, 2), Some(&rules)).unwrap_err();
+        assert_eq!(err.hint_text(), Some("set [gradle] version = \"10.0.0\""));
+
+        let err = check_with("9.6.0", "10.0.0", "21", api(39, 0), Some(&rules)).unwrap_err();
+        assert!(
+            err.hint_text()
+                .unwrap_or_default()
+                .contains("compile_sdk = 38"),
+            "{err:?}"
+        );
+
+        // Built-in ceiling: the hint names the ceiling, which the default may
+        // exceed.
+        let err = check_combination("9.5.3", "8.13", "25", api(36, 0)).unwrap_err();
+        assert_eq!(
+            err.hint_text(),
+            Some("set [jdk] version = \"23\" and run andx build")
         );
     }
 

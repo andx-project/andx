@@ -574,6 +574,33 @@ fn doctor_verifies_the_default_toolchain_from_the_builtin_matrix() {
 }
 
 #[test]
+fn known_versions_make_no_metadata_request_even_when_online() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    std::fs::write(work.join("andx.toml"), "[project]\nname = \"probe\"\n").expect("manifest");
+
+    // Not `--offline`: the only thing standing between this run and the network
+    // is the built-in table already knowing every version.
+    let output = sandbox.run_with_env(
+        &work,
+        &["--json", "doctor", "--no-install"],
+        &[("HTTPS_PROXY", "http://127.0.0.1:1")],
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&output)).expect("stdout must be valid JSON");
+    assert_eq!(
+        doc["data"]["compatibility"]["source"],
+        serde_json::json!("builtin")
+    );
+
+    let metadata = sandbox.home().join("cache").join("metadata");
+    let left = std::fs::read_dir(&metadata)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "a known combination must leave no fetch trace");
+}
+
+#[test]
 fn doctor_reports_a_version_this_release_cannot_judge() {
     let sandbox = Sandbox::new();
     let work = sandbox.work();

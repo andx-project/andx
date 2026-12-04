@@ -376,21 +376,17 @@ pub fn verify_compatibility(
     let jdk = manifest.jdk.version.as_str();
     let compile_sdk = manifest.android.compile_sdk();
 
-    // A known violation must be reported without touching the network.
+    // A known violation is reported from the built-in tables alone, so no
+    // request is ever made for a combination this release can already judge.
     let baseline = compat::check_with(agp, gradle, jdk, compile_sdk, None)?;
-    if baseline.is_complete() {
-        return Ok(Compatibility {
-            source: "builtin",
-            snapshot: compat::SNAPSHOT_DATE.to_string(),
-            stale: false,
-            unknown: Vec::new(),
-        });
-    }
 
     let resolution = match options.downloader(home) {
-        Ok(downloader) => {
-            compat_online::resolve(home, true, &downloader, &compat_online::Options::default())
-        }
+        Ok(downloader) => compat_online::resolve(
+            home,
+            !baseline.is_complete(),
+            &downloader,
+            &compat_online::Options::default(),
+        ),
         // An unbuildable HTTP client only costs the supplement, not the check.
         Err(_) => compat_online::Resolution::builtin(),
     };
