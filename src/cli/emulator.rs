@@ -88,6 +88,19 @@ fn list(ui: &Ui) -> Result<()> {
 
     let java = jdk_home(&home)?;
     let avds = emulator::list(&sdk, &java, &home.state())?;
+
+    if ui.json() {
+        let emulators: Vec<serde_json::Value> = avds
+            .iter()
+            .map(|avd| serde_json::json!({ "name": avd.name, "target": avd.target }))
+            .collect();
+        ui.emit_json(&crate::json::success(
+            "emulator",
+            serde_json::json!({ "avds": emulators }),
+        ));
+        return Ok(());
+    }
+
     if avds.is_empty() {
         ui.info("no emulators defined");
         ui.info("create one: andx emulator create andx_pixel");

@@ -25,6 +25,25 @@ fn list(ui: &Ui) -> Result<()> {
     let context = DetectionContext::from_env(&home);
     let found = jdk::detect(&context);
 
+    if ui.json() {
+        let jdks: Vec<serde_json::Value> = found
+            .iter()
+            .map(|jdk| {
+                serde_json::json!({
+                    "major": jdk.major,
+                    "version": jdk.full_version,
+                    "source": jdk.source.label(),
+                    "home": jdk.home.display().to_string(),
+                })
+            })
+            .collect();
+        ui.emit_json(&crate::json::success(
+            "jdk",
+            serde_json::json!({ "jdks": jdks }),
+        ));
+        return Ok(());
+    }
+
     if found.is_empty() {
         ui.info("no JDK found");
         ui.info("install one: andx jdk install 21");

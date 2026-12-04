@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's import plus cache/SDK management released as v0.2.0
+> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's import, cache/SDK management, wrapper pre-seeding and `--json` delivered (latest release v0.3.0)
 > Related docs: all docs/
 
 ## 1. Phase Overview
@@ -319,6 +319,102 @@ size:     81.4 MB
 
 Tests: 255 unit + 29 CLI (new cases for cache clearing, lock contention, package-spec parsing, refusing a non-andx SDK, refusing shared packages, and the idempotent "not installed" path).
 
+### Wrapper Distribution Pre-seeding (2026-12-04)
+
+The last experience gap in Phase 2: `andx build` runs the andx-managed Gradle, while the project's `./gradlew` would fetch the very same distribution again — on a bad or absent network, "andx builds but `./gradlew` hangs".
+
+The implementation does exactly one thing: put the verified archive where the wrapper looks, and leave the rest to Gradle.
+
+| Decision | Rationale |
+|---|---|
+| Place only the zip — no `.ok` marker, no unpacking | Unpacking, marking and locking are Gradle's job; an interrupted andx write can then never pass for a finished install |
+| Path `<GRADLE_USER_HOME>/wrapper/dists/gradle-<v>-bin/<MD5-base36(URL)>/` | This is `PathAssembler`'s naming rule, confirmed against a real directory (`gradle-8.9-bin/90cnw93cvbtalezasaz0blq0a`) |
+| Hard-link on the same filesystem | The archive is 135 MB; measured to share an inode with `cache/dlcache/`, so 0 extra bytes |
+| Target home is `GRADLE_USER_HOME` or `~/.gradle` | `./gradlew` knows nothing about `andx.toml`; only the environment and the user's home decide its home |
+| Failures only warn (and `--sync` seeds too, best effort) | The project is already usable at that point; seeding is an optimisation |
+
+Evidence:
+
+```text
+$ andx init hello
+✓ Gradle wrapper generated
+✓ pre-placed Gradle 9.9.3 for ./gradlew
+
+$ ls ~/.gradle/wrapper/dists/gradle-9.9.3-bin/*/
+gradle-9.9.3-bin.zip          # 2 links, same inode as cache/dlcache
+
+$ unshare -n ./gradlew --version     # no network, no DNS
+Gradle 9.9.3 … exit 0
+
+$ unshare -n ./gradlew --version     # same project, nothing pre-seeded
+org.gradle.wrapper.Install.forceFetch … exit 1
+```
+
+The round also turned up a divergence between `cache.md` §7 and the code: andx injects `GRADLE_USER_HOME=$ANDX_HOME/gradle`, so `./gradlew` shares only the distribution with `andx build`, not the dependency cache. Recorded as a known gap (cache.md §7) and closed in the next section.
+
+Tests: 265 unit + 29 CLI.
+
+### Unifying the Gradle Home (2026-12-04)
+
+While writing the pre-seeding docs, checking cache.md §7 turned up a design/implementation split: both language versions and toolchain.md §5.3 said "reuse `~/.gradle` by default", `GlobalConfig::gradle_user_home()` had existed all along — **with no caller**. `Environment::env_pairs()` injected `$ANDX_HOME/gradle` instead.
+
+The cost was measurable: 923 MB in `~/.andx/gradle` and 489 MB in `~/.gradle`, unrelated to each other, so switching from `andx build` to `./gradlew` re-downloaded ≈500 MB of dependencies (8–16 min cold). The previous round's pre-seeding covered only the 135 MB distribution.
+
+Resolution order is now **`GRADLE_USER_HOME` env var → `[gradle] user_home` → `~/.gradle`**:
+
+- The environment wins deliberately: whenever it is exported, `andx build` and `./gradlew` cannot disagree. That invariant is worth more than "config always wins".
+- `[gradle] user_home` therefore covers the case where the environment is unset, e.g. a home pinned in config.
+- `andx info` prints the effective value and its source (`GRADLE_USER_HOME` / `[gradle] user_home` / `default`), so nothing has to be guessed.
+
+Migration and reclamation:
+
+```text
+$ andx cache clean
+✓ removed 3 entries and the old andx Gradle cache (1.1 GB)
+kept: toolchains/ and state/
+Gradle now uses /home/rwen/.gradle for every build, shared with ./gradlew
+```
+
+`cache clean` removes the legacy `$ANDX_HOME/gradle`, but **only when it is not the Gradle home in effect** — pointing `[gradle] user_home` there keeps it. 923 MB were reclaimed on the development machine.
+
+Verification (real builds, no mocks):
+
+```text
+default rule: HOME=/home/rwen/probe-home andx build --offline
+              → /home/rwen/probe-home/.gradle/{caches,daemon,native,notifications}
+env rule:     GRADLE_USER_HOME=/home/rwen/probe-env-gradle andx build --offline
+              → the same layout appears there
+old home:     ~/.andx/gradle keeps its 2026-12-03 mtime (never touched)
+```
+
+Tests: 269 unit + 30 CLI (three resolution-precedence cases, legacy reclamation and "in use, keep it", plus `andx info` reporting the source).
+
+### `--json` Structured Output (2026-12-04)
+
+Phase 2's second item: making andx reliably consumable by scripts. The hard part is not printing JSON but **guaranteeing stdout holds exactly one document**.
+
+Three ways that could break, handled one by one:
+
+| Risk | Handling |
+|---|---|
+| Gradle's task log streams to stdout (`run_inherit`) | Under `--json` it runs through a pipe and a forwarding thread, so all child stdout lands on stderr; `andx --json build` was measured to produce exactly one line |
+| Human `✓`/info lines also go to stdout | `Ui` simply stops printing them in JSON mode (progress and warnings stay on stderr) |
+| A failing command prints only text | Failures emit a document too: `ok:false` plus `error{kind,summary,why,fixable,fix,hint,exit_code}`, with the exit code unchanged |
+
+`doctor` was refactored to "record as data, then render": every row is `{name,status,detail}`, so the text and the JSON cannot disagree. A failed run still carries `data.checks`, so a script learns *which* rows failed, not just that something did.
+
+```text
+$ andx --json info
+{"command":"info","data":{"andx_home":"/home/user/.andx",…,"gradle_home":"/home/user/.gradle","gradle_home_source":"default"},"ok":true,"schema":1}
+
+$ andx --json doctor --no-install        # no SDK
+{"command":"doctor","data":{"checks":[…],"passed":false,"problems":["sdk"]},"error":{"exit_code":1,"kind":"environment",…},"ok":false,"schema":1}
+[exit 1]
+```
+
+Rules: `schema` only bumps on breaking changes; `command` is the top-level name; success carries `data`, failure carries `error`, and `data` is optional on failure. Commands without a payload return `data:{}`, yet structured errors still apply to them.
+
+Tests: 271 unit + 34 CLI (single document, `doctor` checks on failure, no human text on stdout, the four-part failure document).
 ### MVP Acceptance (clean Linux machine, no Android Studio)
 
 ```bash
@@ -339,8 +435,9 @@ Status check (2026-12-03) so nothing gets rebuilt twice:
 - ✅ `andx cache clean` (clears cache contents, keeps `toolchains/` and `state/`, refuses while a lock is held)
   - ⚠️ Still applies (found by real-run testing): deleting `toolchains/gradle/<v>` while that version's Gradle **daemon is still running** breaks the next build with `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`, because the daemon still holds the classpath of the deleted distribution. Removal commands must stop the daemon first (`gradle --stop`) or refuse to delete a toolchain in use.
 - ✅ `andx init .` imports an existing project (writes a 6-line `andx.toml`; Gradle stays the source of truth; delivered in this round)
-- ⬜ wrapper dists pre-seeding (avoid duplicate `./gradlew` downloads)
-- ⬜ `--json` structured output (errors and query commands)
+- ✅ wrapper dists pre-seeding (`andx init`/`--sync` place the verified distribution in the wrapper's home; offline `./gradlew` verified)
+- ⬜ **`./gradlew` cannot locate the SDK** (found during 2026-12-04 verification): `andx init` writes no `local.properties`, and `andx build` only works because it injects `ANDROID_HOME`. Running `./gradlew assembleDebug` outside andx therefore fails with `SDK location not found` — still short of "the project builds after deleting andx". Proposal: once `andx build`/`--sync` has resolved the SDK, write `sdk.dir` into `local.properties` (preserving other keys); write it at init only when the SDK already exists, so creating a project never triggers a download for this.
+- ✅ `--json` structured output (payloads for `info`/`doctor`/`build`/`jdk list`/`sdk list`/`emulator list`; structured errors everywhere; stdout guaranteed to hold one document)
 - ⬜ online compatibility-matrix metadata (replacing the Phase 1 hardcoding, review conclusion 16)
 - ⬜ real corporate-proxy verification (currently only a local mock server)
 

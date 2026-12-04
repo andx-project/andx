@@ -38,6 +38,8 @@ ${ANDX_HOME:-~/.andx}/
 └── tmp/                             # 原子安装的临时区（崩溃后残留可安全删除）
 ```
 
+> 根目录下**没有** `gradle/`：Gradle 自己的 home 与 `./gradlew` 共用 `~/.gradle`（§7）。旧版本曾把它放在这里，`andx cache clean` 会清理。
+
 ## 3. 分类规则
 
 | 目录 | 性质 | 可删除？ | 说明 |
@@ -89,12 +91,17 @@ ${ANDX_HOME:-~/.andx}/
   3. daemon 复用，构建更快。
 - 全局配置提供 `gradle.user_home` 覆盖项（CI、隔离环境使用）。
 - 注意：`~/.gradle` 属于**用户状态 + 缓存混合**，andx 不负责清理，doctor 仅检测可用性。
+- ✅ **已统一（2026-12-04）**：`andx build`/`run` 注入的 `GRADLE_USER_HOME` 与 `./gradlew` 使用的是同一个 home，按 **`GRADLE_USER_HOME` 环境变量 → `[gradle] user_home` 全局配置 → `~/.gradle`** 的顺序解析；`andx info` 会打印生效值与来源。
+  - 环境变量优先是刻意的：只要 shell 里导出了它，`andx build` 与 `./gradlew` 必然一致，不会各自维护一份依赖缓存。
+  - 迁移：旧版本把 Gradle 的 home 放在 `$ANDX_HOME/gradle`。该目录已不再使用，`andx cache clean` 会顺带删除（本机实测回收 923 MB）；若 `[gradle] user_home` 恰好指向它，则不删。
+  - 可测量的收益：`andx build` 下过的 AGP/Compose 依赖，`./gradlew` 直接复用——在同一台机器上以无网络命名空间运行 `./gradlew assembleDebug` 实测通过（此前需要重新下载约 500 MB、8–16 分钟）。
 
 ## 8. 磁盘用量与清理
 
 - `andx cache clean`（v0.2.0 已交付）：清空 `downloads/`、`cache/metadata`、`cache/dlcache` 与 `tmp/`（保留 `tmp/locks`）的**全部内容**，保留 `toolchains/` 与 `state/`，并报告释放的字节数。实现会保留目录骨架，因此清理后布局仍然完整。
   - 并发保护：清理前检查 `tmp/locks/*.lock`，若有其他 andx 进程持有锁则直接拒绝（退出码 1），避免删掉别人正在写的 `.part` 或正在解压的 staging。
   - 不做保留期策略：默认清空所有可重建数据，行为可预测。
+  - 顺带删除旧版本遗留的 `$ANDX_HOME/gradle`（Gradle 曾经的 home）：它已不再使用，但只有在它不等于当前生效的 Gradle home 时才删（见 §7）。
 - ⚠️ 删除**工具链**（`toolchains/gradle/<v>` 等）不在 `cache clean` 范围内，且必须谨慎：若该版本 Gradle daemon 仍在运行，daemon 持有已删除分发的 classpath，后续构建会报 `NoSuchFileException`。未来任何删除工具链的命令都应先 `gradle --stop` 或拒绝删除在用工具链。
 - `andx sdk doctor` 可报告 SDK 占用与未使用平台包。
 - `andx sdk uninstall <pkg>`（v0.2.0 已交付）：删除指定 platform / build-tools / system image。仅对 **andx 管理的 SDK** 生效（`ANDROID_HOME` 或系统路径下的 SDK 属于用户或 Android Studio，一律拒绝）；`platform-tools` 与 `emulator` 拒绝删除（每次构建与 andx 自身都依赖）；需 `--yes` 确认，执行前打印确切路径与占用大小。

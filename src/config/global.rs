@@ -188,12 +188,13 @@ impl GlobalConfig {
         cli_offline || self.offline
     }
 
-    /// Effective Gradle user home.
-    pub fn gradle_user_home(&self, home: &AndxHome) -> PathBuf {
-        self.gradle
-            .user_home
-            .clone()
-            .unwrap_or_else(|| home.root().join("gradle"))
+    /// Configured Gradle user home override (`[gradle] user_home`).
+    ///
+    /// Only a fallback: the `GRADLE_USER_HOME` environment variable wins, so a
+    /// shell's `./gradlew` and `andx build` always agree when it is set
+    /// (`docs/cache.md` §7).
+    pub fn gradle_user_home(&self) -> Option<&Path> {
+        self.gradle.user_home.as_deref()
     }
 
     /// Maven mirror for a generated project: project value wins.

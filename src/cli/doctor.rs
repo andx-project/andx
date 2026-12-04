@@ -2,32 +2,134 @@
 //!
 //! Follows the checklist in `docs/toolchain.md` §7. Every failing item carries
 //! the fix command, and the command exits non-zero so scripts can gate on it.
+//!
+//! Each row is recorded as data as well as printed, so `--json` reports exactly
+//! what the terminal shows instead of a second, drifting description.
+
+use serde_json::json;
 
 use crate::android_sdk;
 use crate::cache::AndxHome;
 use crate::cli::GlobalOptions;
 use crate::config::{self, AndxManifest};
 use crate::error::{Error, Result};
-use crate::gradle;
 use crate::jdk::{self, DetectionContext};
 use crate::toolchain;
 use crate::ui::Ui;
+
+/// Column width of the check name, matching the original fixed-width layout.
+const NAME_WIDTH: usize = 16;
+
+/// Outcome of one check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Ok,
+    Warn,
+    Info,
+}
+
+impl Status {
+    fn label(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Warn => "warn",
+            Status::Info => "info",
+        }
+    }
+}
+
+/// One report row.
+struct Check {
+    name: String,
+    status: Status,
+    detail: String,
+}
+
+/// Prints rows and keeps them for the JSON document.
+struct Report<'a> {
+    ui: &'a Ui,
+    checks: Vec<Check>,
+    /// Tags of the checks that make the report fail.
+    problems: Vec<&'static str>,
+}
+
+impl<'a> Report<'a> {
+    fn new(ui: &'a Ui) -> Self {
+        Self {
+            ui,
+            checks: Vec::new(),
+            problems: Vec::new(),
+        }
+    }
+
+    fn ok(&mut self, name: &str, detail: impl Into<String>) {
+        self.push(Status::Ok, name, detail);
+    }
+
+    fn warn(&mut self, name: &str, detail: impl Into<String>) {
+        self.push(Status::Warn, name, detail);
+    }
+
+    fn info(&mut self, name: &str, detail: impl Into<String>) {
+        self.push(Status::Info, name, detail);
+    }
+
+    /// Warns and remembers that the report must fail.
+    fn problem(&mut self, tag: &'static str, name: &str, detail: impl Into<String>) {
+        self.warn(name, detail);
+        self.problems.push(tag);
+    }
+
+    fn push(&mut self, status: Status, name: &str, detail: impl Into<String>) {
+        let detail = detail.into();
+        let line = format!("{name:<NAME_WIDTH$}{detail}");
+        match status {
+            Status::Ok => self.ui.success(line.clone()),
+            Status::Warn => self.ui.warn(line.clone()),
+            Status::Info => self.ui.info(line.clone()),
+        }
+        self.checks.push(Check {
+            name: name.to_string(),
+            status,
+            detail,
+        });
+    }
+
+    /// The `--json` payload for this report.
+    fn document(&self, passed: bool) -> serde_json::Value {
+        let checks: Vec<serde_json::Value> = self
+            .checks
+            .iter()
+            .map(|check| {
+                json!({
+                    "name": check.name,
+                    "status": check.status.label(),
+                    "detail": check.detail,
+                })
+            })
+            .collect();
+
+        json!({
+            "passed": passed,
+            "problems": self.problems,
+            "checks": checks,
+        })
+    }
+}
 
 /// Executes `andx doctor`.
 pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
     let home = AndxHome::resolve()?;
     let manifest = load_manifest();
+    let mut report = Report::new(ui);
 
     ui.info("andx environment");
 
-    let mut problems: Vec<String> = Vec::new();
-
     // OS
-    ui.success(format!(
-        "OS              {} {}",
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    ));
+    report.ok(
+        "OS",
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+    );
     if !(cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) {
         ui.warn("this platform is not verified yet (linux x86_64 is the MVP target)");
     }
@@ -44,12 +146,15 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
     let context = DetectionContext::from_env(&home);
     let jdks = jdk::detect(&context);
     match jdk::select(&jdks, &required_jdk, max_jdk) {
-        Some(found) => ui.success(format!(
-            "JDK             {} ({}, from {})",
-            found.full_version,
-            found.major,
-            found.source.label()
-        )),
+        Some(found) => report.ok(
+            "JDK",
+            format!(
+                "{} ({}, from {})",
+                found.full_version,
+                found.major,
+                found.source.label()
+            ),
+        ),
         None => {
             let detail = if jdks.is_empty() {
                 "no JDK found".to_string()
@@ -59,11 +164,12 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            ui.warn(format!(
-                "JDK             missing (needs {required_jdk}; {detail})"
-            ));
+            report.problem(
+                "JDK",
+                "JDK",
+                format!("missing (needs {required_jdk}; {detail})"),
+            );
             ui.info("  andx can install it: run andx build");
-            problems.push("JDK".to_string());
         }
     }
 
@@ -88,53 +194,45 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
 
     match &sdk {
         Some(sdk) => {
-            ui.success(format!("Android SDK     {}", sdk.root.path().display()));
+            report.ok("Android SDK", sdk.root.path().display().to_string());
             let summary = android_sdk::installed_summary(&sdk.root);
 
             match summary.platforms.last() {
-                Some(platform) => ui.success(format!("Platform        {platform}")),
-                None => {
-                    ui.warn("Platform        none installed");
-                    problems.push("platform".to_string());
-                }
+                Some(platform) => report.ok("Platform", platform.clone()),
+                None => report.problem("platform", "Platform", "none installed"),
             }
 
             match summary.build_tools.last() {
-                Some(tools) => ui.success(format!("Build Tools     {tools}")),
-                None => {
-                    ui.warn("Build Tools     none installed");
-                    problems.push("build-tools".to_string());
-                }
+                Some(tools) => report.ok("Build Tools", tools.clone()),
+                None => report.problem("build-tools", "Build Tools", "none installed"),
             }
 
             if summary.platform_tools {
-                ui.success("Platform Tools  adb present");
+                report.ok("Platform Tools", "adb present");
             } else {
-                ui.warn("Platform Tools  adb missing");
-                problems.push("platform-tools".to_string());
+                report.problem("platform-tools", "Platform Tools", "adb missing");
             }
 
             let licenses = android_sdk::license::status(&sdk.root);
             if licenses.accepted {
-                ui.success("licenses        accepted");
+                report.ok("licenses", "accepted");
             } else {
-                ui.warn(format!(
-                    "licenses        missing {}",
-                    licenses.missing_files.join(", ")
-                ));
-                problems.push("licenses".to_string());
+                report.problem(
+                    "licenses",
+                    "licenses",
+                    format!("missing {}", licenses.missing_files.join(", ")),
+                );
             }
 
             match &sdk.cli {
-                Some(cli) if cli.is_modern() => ui.success("SDK CLI         android sdk"),
-                Some(_) => ui.warn("SDK CLI         sdkmanager is deprecated"),
-                None => ui.warn("SDK CLI         missing"),
+                Some(cli) if cli.is_modern() => report.ok("SDK CLI", "android sdk"),
+                Some(_) => report.warn("SDK CLI", "sdkmanager is deprecated"),
+                None => report.warn("SDK CLI", "missing"),
             }
         }
         None => {
-            ui.warn("Android SDK     not installed");
+            report.problem("sdk", "Android SDK", "not installed");
             ui.info("  andx can install it: run andx build");
-            problems.push("sdk".to_string());
         }
     }
 
@@ -146,37 +244,31 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
                 "gradle",
             ));
             if installed {
-                ui.success(format!("Gradle          {} (managed)", m.gradle.version));
+                report.ok("Gradle", format!("{} (managed)", m.gradle.version));
             } else if opts.offline {
-                ui.warn(format!(
-                    "Gradle          {} not installed (offline)",
-                    m.gradle.version
-                ));
-                problems.push("gradle".to_string());
+                report.problem(
+                    "gradle",
+                    "Gradle",
+                    format!("{} not installed (offline)", m.gradle.version),
+                );
             } else {
-                ui.success(format!(
-                    "Gradle          {} (will be downloaded)",
-                    m.gradle.version
-                ));
+                report.ok(
+                    "Gradle",
+                    format!("{} (will be downloaded)", m.gradle.version),
+                );
             }
         }
-        None => ui.info("Gradle          unknown (no project)"),
+        None => report.info("Gradle", "unknown (no project)"),
     }
 
     // Project checks
     if let Some(manifest) = &manifest {
         ui.info("");
         ui.info("Project");
-        ui.success(format!(
-            "compileSdk      {}",
-            manifest.android.compile_sdk()
-        ));
-        ui.success(format!("minSdk          {}", manifest.android.min_sdk()));
-        ui.success(format!("AGP             {}", manifest.agp.version));
-        ui.success(format!(
-            "Kotlin          {}",
-            manifest.kotlin.effective_version()
-        ));
+        report.ok("compileSdk", manifest.android.compile_sdk().to_string());
+        report.ok("minSdk", manifest.android.min_sdk().to_string());
+        report.ok("AGP", manifest.agp.version.clone());
+        report.ok("Kotlin", manifest.kotlin.effective_version().to_string());
 
         if let Some(sdk) = &sdk {
             let missing: Vec<String> = android_sdk::package::build_packages(manifest)
@@ -185,10 +277,13 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
                 .map(|p| p.display_name())
                 .collect();
             if missing.is_empty() {
-                ui.success("SDK components  all present");
+                report.ok("SDK components", "all present");
             } else {
-                ui.warn(format!("SDK components  missing {}", missing.join(", ")));
-                problems.push("sdk-components".to_string());
+                report.problem(
+                    "sdk-components",
+                    "SDK components",
+                    format!("missing {}", missing.join(", ")),
+                );
             }
         }
 
@@ -200,34 +295,53 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
         )
         .is_ok()
         {
-            ui.success("compatibility   AGP/Gradle/JDK/compileSdk consistent");
+            report.ok("compatibility", "AGP/Gradle/JDK/compileSdk consistent");
         } else {
-            ui.warn("compatibility   mismatch (see andx build)");
-            problems.push("compatibility".to_string());
+            report.problem(
+                "compatibility",
+                "compatibility",
+                "mismatch (see andx build)",
+            );
         }
     }
 
     // Network
     ui.info("");
     if opts.offline {
-        ui.info("Network         OFFLINE (skipped)");
+        report.info("Network", "OFFLINE (skipped)");
     } else {
-        ui.info("Network         reachability is checked on demand");
+        report.info("Network", "reachability is checked on demand");
     }
 
-    if problems.is_empty() {
+    let passed = report.problems.is_empty();
+    if passed {
         ui.success("PASS");
-        Ok(())
-    } else {
-        Err(Error::environment(format!(
-            "FAIL ({} problem(s): {})",
-            problems.len(),
-            problems.join(", ")
-        ))
-        .why("see the warnings above for the exact fix")
-        .fixable("andx build installs missing components automatically")
-        .hint("andx build"))
+        if ui.json() {
+            ui.emit_json(&crate::json::success("doctor", report.document(true)));
+        }
+        return Ok(());
     }
+
+    let err = Error::environment(format!(
+        "FAIL ({} problem(s): {})",
+        report.problems.len(),
+        report.problems.join(", ")
+    ))
+    .why("see the warnings above for the exact fix")
+    .fixable("andx build installs missing components automatically")
+    .hint("andx build");
+
+    // The failure document still carries the checks: a script that gates on the
+    // exit code wants to know which rows failed, not just that something did.
+    if ui.json() {
+        ui.emit_json(&crate::json::failure_with(
+            "doctor",
+            &err,
+            report.document(false),
+        ));
+    }
+
+    Err(err)
 }
 
 /// Loads the project manifest when the current directory is a project.
@@ -241,8 +355,6 @@ fn load_manifest() -> Option<AndxManifest> {
 
 /// Re-exported for the run/emulator commands' pre-flight checks.
 pub fn gradle_available(home: &AndxHome, manifest: &AndxManifest) -> bool {
-    let binary = gradle::distribution_url(&manifest.gradle.version);
-    let _ = binary;
     crate::process::is_executable(&crate::process::tool_in(
         &home.gradle(&manifest.gradle.version),
         "gradle",

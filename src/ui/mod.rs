@@ -6,6 +6,8 @@
 //! - color is used only on a TTY and never when `--color never` is given.
 
 use std::io::IsTerminal;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::ValueEnum;
 
@@ -46,6 +48,11 @@ pub struct Ui {
     lang: Lang,
     color: bool,
     verbose: bool,
+    /// `--json`: stdout carries exactly one document and nothing else.
+    json: bool,
+    /// Set once a command emitted its document, so the dispatcher can fall back
+    /// to an empty one instead of leaving stdout silent.
+    emitted: Arc<AtomicBool>,
 }
 
 impl Ui {
@@ -54,18 +61,44 @@ impl Ui {
             lang,
             color,
             verbose,
+            json: false,
+            emitted: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Builds a `Ui` from the resolved command-line options.
-    pub fn from_options(choice: ColorChoice, verbose: bool) -> Self {
+    pub fn from_options(choice: ColorChoice, verbose: bool, json: bool) -> Self {
         let stdout_tty = std::io::stdout().is_terminal();
         let stderr_tty = std::io::stderr().is_terminal();
-        Self::new(
+        let mut ui = Self::new(
             Lang::detect(),
             choice.enabled(stdout_tty && stderr_tty),
             verbose,
-        )
+        );
+        ui.json = json;
+        ui
+    }
+
+    /// True when stdout is reserved for a single JSON document.
+    pub fn json(&self) -> bool {
+        self.json
+    }
+
+    /// Writes the invocation's JSON document to stdout.
+    pub fn emit_json(&self, document: &serde_json::Value) {
+        match serde_json::to_string(document) {
+            Ok(text) => {
+                println!("{text}");
+                self.emitted.store(true, Ordering::Relaxed);
+            }
+            Err(err) => self.debug(format!("could not serialise the JSON document: {err}")),
+        }
+    }
+
+    /// True when no document has been written yet (lets the dispatcher emit an
+    /// empty one rather than leaving a parser with nothing to read).
+    pub fn json_pending(&self) -> bool {
+        self.json && !self.emitted.load(Ordering::Relaxed)
     }
 
     pub fn lang(&self) -> Lang {
@@ -100,17 +133,27 @@ impl Ui {
     }
 
     /// A machine-readable result line on stdout, e.g. the APK path.
+    ///
+    /// Silent under `--json`: the document carries the same information, and a
+    /// stray line would make stdout unparseable.
     pub fn result(&self, text: impl AsRef<str>) {
-        println!("{}", text.as_ref());
+        if !self.json {
+            println!("{}", text.as_ref());
+        }
     }
 
     /// Informational text on stdout.
     pub fn info(&self, text: impl AsRef<str>) {
-        println!("{}", text.as_ref());
+        if !self.json {
+            println!("{}", text.as_ref());
+        }
     }
 
     /// A success line on stdout.
     pub fn success(&self, text: impl AsRef<str>) {
+        if self.json {
+            return;
+        }
         let mark = self.paint(style::GREEN, "✓");
         println!("{mark} {}", text.as_ref());
     }

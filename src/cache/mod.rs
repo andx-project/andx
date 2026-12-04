@@ -79,6 +79,15 @@ impl AndxHome {
         self.toolchains().join("gradle").join(version)
     }
 
+    /// Older releases used `<root>/gradle` as Gradle's own user home.
+    ///
+    /// Gradle now shares the user's `~/.gradle` (`docs/cache.md` §7), so this
+    /// directory is unused and `cache clean` reclaims it. It is never the
+    /// effective Gradle home unless someone configures it that way.
+    pub fn legacy_gradle_home(&self) -> PathBuf {
+        self.root.join("gradle")
+    }
+
     /// `toolchains/android-sdk/` — the SDK root passed as `ANDROID_HOME`.
     pub fn android_sdk(&self) -> PathBuf {
         self.toolchains().join("android-sdk")
@@ -186,7 +195,10 @@ impl AndxHome {
     /// Toolchains and user state are never touched (`docs/cache.md` §3). The
     /// layout shells survive, and so do lock files, so two processes cannot both
     /// start an install mid-clean.
-    pub fn clean_caches(&self) -> Result<Cleaned> {
+    ///
+    /// `gradle_user_home` is the home Gradle actually uses; the legacy
+    /// `<root>/gradle` directory is only removed when it is something else.
+    pub fn clean_caches(&self, gradle_user_home: &Path) -> Result<Cleaned> {
         let mut cleaned = Cleaned::default();
         let locks = self.locks();
 
@@ -206,6 +218,17 @@ impl AndxHome {
                 continue;
             }
             remove_entry(&entry, &mut cleaned)?;
+        }
+
+        // Gradle's user home used to live inside the andx root. That data is
+        // pure cache (Gradle rebuilds it), so it belongs to this command — but
+        // never delete it while it is the home Gradle is actually using.
+        let legacy = self.legacy_gradle_home();
+        if legacy.is_dir() && legacy != gradle_user_home {
+            let bytes = path_size(&legacy);
+            std::fs::remove_dir_all(&legacy).map_err(|err| Error::io(&legacy, err))?;
+            cleaned.bytes += bytes;
+            cleaned.legacy_gradle_home = true;
         }
 
         // `ensure_layout` expects these to exist, so recreate the empty shells.
@@ -290,8 +313,10 @@ fn remove_entry(path: &Path, cleaned: &mut Cleaned) -> Result<()> {
 pub struct Cleaned {
     /// Total bytes reclaimed.
     pub bytes: u64,
-    /// Number of top-level entries removed.
+    /// Number of cache entries removed.
     pub entries: usize,
+    /// Whether the legacy `<root>/gradle` home was removed as well.
+    pub legacy_gradle_home: bool,
 }
 
 impl Cleaned {

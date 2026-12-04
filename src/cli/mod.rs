@@ -49,8 +49,29 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
     pub color: ColorChoice,
 
+    /// Emit one JSON document on stdout (see docs/cli-design.md §10).
+    #[arg(long, global = true)]
+    pub json: bool,
+
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Command {
+    /// Stable name used in `--json` documents and error output.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::Init { .. } => "init",
+            Command::Build { .. } => "build",
+            Command::Run { .. } => "run",
+            Command::Doctor => "doctor",
+            Command::Info => "info",
+            Command::Sdk { .. } => "sdk",
+            Command::Cache { .. } => "cache",
+            Command::Jdk { .. } => "jdk",
+            Command::Emulator { .. } => "emulator",
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -196,6 +217,7 @@ impl GlobalOptions {
             jdk_mirror: config.mirror.jdk.clone(),
             gradle_mirror: config.mirror.gradle.clone(),
             strict_mirror: config.mirror.strict_mirror,
+            gradle_user_home: config.gradle_user_home().map(std::path::Path::to_path_buf),
         })
     }
 }
@@ -203,7 +225,7 @@ impl GlobalOptions {
 impl Cli {
     /// Builds the terminal reporter for this invocation.
     pub fn ui(&self) -> Ui {
-        Ui::from_options(self.color, self.verbose)
+        Ui::from_options(self.color, self.verbose, self.json)
     }
 
     pub fn global(&self) -> GlobalOptions {
@@ -220,8 +242,9 @@ impl Cli {
 pub fn execute(cli: Cli) -> Result<()> {
     let ui = cli.ui();
     let opts = cli.global();
+    let command = cli.command.name();
 
-    match cli.command {
+    let result = match cli.command {
         Command::Init { name, sync } => init::execute(&ui, &opts, name, sync),
         Command::Build { release } => build::execute(&ui, &opts, release),
         Command::Run { device } => run::execute(&ui, &opts, device),
@@ -231,5 +254,20 @@ pub fn execute(cli: Cli) -> Result<()> {
         Command::Cache { command } => cache::execute(&ui, &opts, command),
         Command::Jdk { command } => jdk::execute(&ui, &opts, command),
         Command::Emulator { command } => emulator::execute(&ui, &opts, command),
+    };
+
+    // Exactly one document per invocation: a command that defines no payload
+    // still owes a parser something, and failures are described here unless the
+    // command already wrote a richer document (doctor reports its own checks).
+    if ui.json_pending() {
+        match &result {
+            Ok(()) => ui.emit_json(&crate::json::success(
+                command,
+                serde_json::Value::Object(serde_json::Map::new()),
+            )),
+            Err(err) => ui.emit_json(&crate::json::failure(command, err)),
+        }
     }
+
+    result
 }

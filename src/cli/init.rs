@@ -67,7 +67,7 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions, name: Option<String>, sync: bool) 
     Ok(())
 }
 
-fn run_sync(ui: &Ui, _opts: &GlobalOptions, cwd: &Path) -> Result<()> {
+fn run_sync(ui: &Ui, opts: &GlobalOptions, cwd: &Path) -> Result<()> {
     let manifest_path = cwd.join(config::MANIFEST_FILE);
     let manifest = config::load(&manifest_path)?;
 
@@ -87,6 +87,16 @@ fn run_sync(ui: &Ui, _opts: &GlobalOptions, cwd: &Path) -> Result<()> {
     }
 
     let changed = project::sync(cwd, &manifest)?;
+
+    // Synchronising is the only way an existing project can pick up the
+    // pre-seeded distribution, so offer it here too. Everything below is local
+    // (a cached archive and a filesystem link), so this stays offline-safe.
+    if let Ok(home) = AndxHome::resolve()
+        && let Ok(options) = opts.toolchain_options(&home)
+    {
+        seed_wrapper_cache(ui, &home, &manifest, &options);
+    }
+
     if changed.is_empty() {
         ui.success("project files are already up to date");
         return Ok(());
@@ -165,10 +175,65 @@ fn generate_wrapper(
     )?;
 
     ui.step(1, 1, "generating the Gradle wrapper");
-    let env = vec![("JAVA_HOME".to_string(), jdk.home.display().to_string())];
+    // The wrapper task starts a Gradle daemon; give it the same user home the
+    // build will use so nothing lands in a second, unused cache.
+    let env = vec![
+        ("JAVA_HOME".to_string(), jdk.home.display().to_string()),
+        (
+            "GRADLE_USER_HOME".to_string(),
+            options.gradle_user_home()?.display().to_string(),
+        ),
+    ];
     gradle::generate_wrapper(&gradle_bin, target, &manifest.gradle.version, &env)?;
     ui.success("Gradle wrapper generated");
+
+    seed_wrapper_cache(ui, &home, manifest, &options);
     Ok(())
+}
+
+/// Pre-places the verified distribution where `./gradlew` looks for it.
+///
+/// Without this the wrapper downloads the very archive andx already fetched and
+/// verified, so a project builds through andx but not through Gradle alone when
+/// the network is slow or absent (`docs/toolchain.md` §5.2). Never fatal — the
+/// project is already usable by the time this runs.
+fn seed_wrapper_cache(
+    ui: &Ui,
+    home: &AndxHome,
+    manifest: &AndxManifest,
+    options: &toolchain::Options,
+) {
+    let version = &manifest.gradle.version;
+    let Some(archive) = gradle::cached_archive(
+        home,
+        version,
+        options.gradle_mirror.as_deref(),
+        options.strict_mirror,
+    ) else {
+        ui.debug("the Gradle archive is not cached; ./gradlew will download it once");
+        return;
+    };
+
+    let url = gradle::distribution_url(version);
+    let seeded = options
+        .gradle_user_home()
+        .and_then(|user_home| gradle::wrapper::seed(&user_home, &url, &archive));
+
+    match seeded {
+        Ok(gradle::wrapper::Outcome::AlreadySeeded) => {
+            ui.debug("./gradlew already has this Gradle distribution");
+        }
+        Ok(outcome) => {
+            ui.success(format!("pre-placed Gradle {version} for ./gradlew"));
+            if let Some(path) = outcome.path() {
+                ui.debug(format!("archive: {}", path.display()));
+            }
+        }
+        Err(err) => ui.warn(format!(
+            "could not pre-place the Gradle distribution for ./gradlew: {}",
+            err.summary()
+        )),
+    }
 }
 
 /// Uses the current directory name when `andx init` is called without a name.

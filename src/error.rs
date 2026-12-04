@@ -29,6 +29,19 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
+    /// Stable machine-readable name used by `--json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorKind::Environment => "environment",
+            ErrorKind::Network => "network",
+            ErrorKind::Config => "config",
+            ErrorKind::Project => "project",
+            ErrorKind::Build => "build",
+            ErrorKind::Device => "device",
+            ErrorKind::Internal => "internal",
+        }
+    }
+
     /// Process exit code for this category.
     pub fn exit_code(self) -> i32 {
         match self {
@@ -164,6 +177,24 @@ impl Error {
     /// Exit code for this error.
     pub fn exit_code(&self) -> i32 {
         self.kind.exit_code()
+    }
+
+    /// The same four parts the human renderer prints, for `--json`.
+    pub fn to_json(&self) -> serde_json::Value {
+        let (fixable, fix) = match &self.fix {
+            Fix::Automatic(action) => (true, Some(action.as_str())),
+            Fix::Manual => (false, None),
+        };
+
+        serde_json::json!({
+            "kind": self.kind.as_str(),
+            "summary": self.summary,
+            "why": self.why,
+            "fixable": fixable,
+            "fix": fix,
+            "hint": self.hint,
+            "exit_code": self.exit_code(),
+        })
     }
 
     /// Wraps an I/O failure with the affected path as evidence.

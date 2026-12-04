@@ -8,10 +8,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::archive;
-use crate::cache::AndxHome;
+use crate::cache::{AndxHome, url_key};
 use crate::error::{Error, Result};
 use crate::net::{Checksum, DownloadRequest, Downloader, PercentProgress, Progress};
 use crate::process::{CommandSpec, is_executable, run_capture, tool_in};
+
+pub mod wrapper;
 
 /// Base URL of the official distribution repository.
 pub const DISTRIBUTIONS: &str = "https://services.gradle.org/distributions";
@@ -143,6 +145,23 @@ pub fn parse_checksum(text: &str) -> Result<Checksum> {
     Checksum::parse(hex)
 }
 
+/// Locates the verified archive for `version` in the download cache.
+///
+/// The cache is keyed by URL, so every source the downloader may have used is
+/// checked. `None` means the archive was cleaned (or fetched by another andx);
+/// callers treat that as "skip", never as an error.
+pub fn cached_archive(
+    home: &AndxHome,
+    version: &str,
+    mirror: Option<&str>,
+    strict: bool,
+) -> Option<PathBuf> {
+    candidates(mirror, &distribution_url(version), strict)
+        .into_iter()
+        .map(|url| home.dlcache().join(url_key(&url)))
+        .find(|path| path.is_file())
+}
+
 /// Installs a verified distribution archive into `ANDX_HOME/toolchains/gradle/<v>`.
 pub fn install_from_archive(
     home: &AndxHome,
@@ -223,6 +242,7 @@ pub fn invoke(
     args: &[String],
     env: &[(String, String)],
     offline: bool,
+    stdout_to_stderr: bool,
 ) -> Result<std::process::ExitStatus> {
     let mut spec = CommandSpec::new(gradle_bin)
         .current_dir(project_dir)
@@ -235,7 +255,12 @@ pub fn invoke(
         spec = spec.env(key.clone(), value.clone());
     }
 
-    let status = crate::process::run_inherit(&spec)?;
+    // `--json` keeps stdout for the document; Gradle's task log goes to stderr.
+    let status = if stdout_to_stderr {
+        crate::process::run_inherit_stdout_to_stderr(&spec)?
+    } else {
+        crate::process::run_inherit(&spec)?
+    };
     if status.success() {
         Ok(status)
     } else {

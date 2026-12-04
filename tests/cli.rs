@@ -51,6 +51,9 @@ impl Sandbox {
             .env_remove("ANDROID_HOME")
             .env_remove("ANDROID_SDK_ROOT")
             .env_remove("JAVA_HOME")
+            // Gradle now shares the user home; an exported override would
+            // leak the developer machine's cache into every test.
+            .env_remove("GRADLE_USER_HOME")
             .env("LANG", "en_US.UTF-8")
             .env("NO_COLOR", "1");
 
@@ -438,6 +441,104 @@ fn sync_reports_an_up_to_date_project() {
     let output = sandbox.run(&work.join("hello"), &["init", "--sync"]);
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
     assert!(stdout(&output).contains("up to date"));
+}
+
+#[test]
+fn json_output_is_one_parseable_document() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["--json", "info"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    let text = stdout(&output);
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "stdout must carry exactly one document:\n{text}"
+    );
+
+    let doc: serde_json::Value = serde_json::from_str(&text).expect("stdout must be valid JSON");
+    assert_eq!(doc["schema"], serde_json::json!(1));
+    assert_eq!(doc["command"], serde_json::json!("info"));
+    assert_eq!(doc["ok"], serde_json::json!(true));
+    assert!(
+        doc["data"]["gradle_home"].is_string(),
+        "info should report the Gradle home: {doc}"
+    );
+}
+
+#[test]
+fn json_doctor_reports_every_check_even_when_it_fails() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["--json", "doctor", "--no-install"]);
+
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&output)).expect("stdout must be valid JSON");
+
+    assert_eq!(doc["ok"], serde_json::json!(false));
+    assert_eq!(doc["error"]["kind"], serde_json::json!("environment"));
+    assert_eq!(doc["error"]["exit_code"], serde_json::json!(1));
+    assert_eq!(doc["data"]["passed"], serde_json::json!(false));
+    assert!(
+        !doc["data"]["problems"]
+            .as_array()
+            .expect("problems")
+            .is_empty(),
+        "a failing report must name its problems: {doc}"
+    );
+
+    let checks = doc["data"]["checks"].as_array().expect("checks");
+    assert!(
+        checks.iter().any(|c| c["name"] == "Android SDK"),
+        "the failing row must appear as data: {doc}"
+    );
+}
+
+#[test]
+fn json_suppresses_the_human_lines_on_stdout() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["--json", "cache", "clean"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "got:\n{text}");
+    let doc: serde_json::Value = serde_json::from_str(&text).expect("stdout must be valid JSON");
+    assert_eq!(doc["command"], serde_json::json!("cache"));
+}
+
+#[test]
+fn json_failures_describe_the_error_instead_of_printing_text() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["--json", "sdk", "list"]);
+
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&output)).expect("stdout must be valid JSON");
+    assert_eq!(doc["ok"], serde_json::json!(false));
+    assert_eq!(doc["command"], serde_json::json!("sdk"));
+    assert_eq!(doc["error"]["kind"], serde_json::json!("environment"));
+    assert!(
+        !doc["error"]["summary"].as_str().unwrap_or("").is_empty(),
+        "the error needs a summary: {doc}"
+    );
+}
+
+#[test]
+fn info_names_the_gradle_home_shared_with_the_wrapper() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&sandbox.work(), &["info"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    let expected = format!("{}/.gradle", sandbox.root().display());
+    assert!(
+        text.contains(&expected),
+        "info should report the wrapper's Gradle home ({expected}):\n{text}"
+    );
+    assert!(
+        text.contains("(default)"),
+        "info should name the rule behind that path:\n{text}"
+    );
 }
 
 #[test]

@@ -129,7 +129,12 @@ andx emulator start   → 启动并等待 boot 完成（adb wait-for-device + sy
 - `andx init` 完成后执行 `gradle wrapper --gradle-version <版本>` 生成 `gradlew`、`gradle/wrapper/`。
 - 生成项目的 `gradle-wrapper.properties` 指向 `services.gradle.org`（保持可移植），**不**指向 andx 本地目录。
 - 效果：`andx build` 用 andx 管理的 Gradle；用户删除 andx 后 `./gradlew` 仍能独立构建（原则 5）。
-- 可选优化（Phase 2）：andx 将已下载的分发预置进 `~/.gradle/wrapper/dists`，避免 wrapper 重复下载。
+- **分发预置（2026-12-04 交付）**：`andx init` 生成 wrapper 后，把已校验的分发压缩包放进 wrapper 自己查找的位置 `$GRADLE_USER_HOME/wrapper/dists/gradle-<版本>-bin/<hash>/`（`GRADLE_USER_HOME` 未设置时即 `~/.gradle`），`<hash>` 是分发 URL 的 MD5 base36。wrapper 于是不再下载，只在本地解压。
+  - 只放压缩包：解压、`.ok` 标记与 `.lck` 锁文件仍归 Gradle，andx 写了一半的目录不可能被当成完成的安装。
+  - 同一文件系统上用硬链接（实测与 `cache/dlcache/` 共享同一 inode，额外占用 0 字节）；跨设备时退化为「写 `.seed` 临时文件再 rename」的原子复制。
+  - 离线实测（`unshare -n`，无 DNS）：预置后 `./gradlew --version` 退出码 0；同一工程不预置时 `Install.forceFetch` 失败退出码 1。
+  - 依赖缓存同样共享：`andx build` 与 `./gradlew` 现在使用同一个 `GRADLE_USER_HOME`（cache.md §7），andx 下过的 AGP/Compose 依赖 wrapper 直接复用；无网络命名空间内实测 `./gradlew assembleDebug` 通过。
+  - `andx init --sync` 也会尝试预置，已有项目无需重建即可受益；归档不在下载缓存中时静默跳过，不影响 sync 的结果。
 
 ### 5.3 调用约定
 
@@ -138,7 +143,7 @@ andx build →  [确保 JDK/SDK/Gradle] → gradle assembleDebug
 andx run   →  [确保 + build] → adb install → am start
 ```
 
-环境注入：`JAVA_HOME=<jdk>`、`ANDROID_HOME=<sdk>`、`ANDROID_SDK_ROOT=<sdk>`（两者都设，兼容旧工具）、`GRADLE_USER_HOME`（默认不设，复用 `~/.gradle`，见 cache.md）。
+环境注入：`JAVA_HOME=<jdk>`、`ANDROID_HOME=<sdk>`、`ANDROID_SDK_ROOT=<sdk>`（两者都设，兼容旧工具）、`GRADLE_USER_HOME=<环境变量 | [gradle] user_home | ~/.gradle>`（与 `./gradlew` 共用，见 cache.md §7）。
 
 ## 6. AGP / Kotlin 版本如何与 andx.toml 关联
 

@@ -70,6 +70,15 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<()> {
     ui.success(format!("built {}", built.apk.display()));
     // Machine-readable result on stdout.
     ui.result(built.apk.display().to_string());
+    if ui.json() {
+        ui.emit_json(&crate::json::success(
+            "build",
+            serde_json::json!({
+                "apk": built.apk.display().to_string(),
+                "release": release,
+            }),
+        ));
+    }
     Ok(())
 }
 
@@ -133,6 +142,7 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
         &args,
         &environment.env_pairs(),
         options.offline,
+        ui.json(),
     )?;
 
     let apk = if release {

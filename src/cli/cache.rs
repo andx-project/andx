@@ -34,7 +34,14 @@ fn clean(ui: &Ui, _opts: &GlobalOptions) -> Result<()> {
         );
     }
 
-    let cleaned = home.clean_caches()?;
+    // Gradle's own home is the one exception we must not delete by accident:
+    // the cleanup below removes the legacy `<root>/gradle`, which is identical
+    // only for installs that never adopted the shared default.
+    let config = crate::config::global::GlobalConfig::load(&home)?;
+    let gradle_user_home =
+        crate::gradle::wrapper::user_gradle_home(config.gradle_user_home())?.path;
+
+    let cleaned = home.clean_caches(&gradle_user_home)?;
     ui.info(format!("cache root: {}", home.root().display()));
 
     if cleaned.bytes == 0 {
@@ -43,18 +50,37 @@ fn clean(ui: &Ui, _opts: &GlobalOptions) -> Result<()> {
         return Ok(());
     }
 
+    let mut removed = Vec::new();
+    if cleaned.entries > 0 {
+        removed.push(format!(
+            "{} entr{}",
+            cleaned.entries,
+            if cleaned.entries == 1 { "y" } else { "ies" }
+        ));
+    }
+    if cleaned.legacy_gradle_home {
+        removed.push("the old andx Gradle cache".to_string());
+    }
+
     ui.success(format!(
-        "removed {} entr{} ({})",
-        cleaned.entries,
-        if cleaned.entries == 1 { "y" } else { "ies" },
+        "removed {} ({})",
+        removed.join(" and "),
         cleaned.human_bytes()
     ));
     ui.info("kept: toolchains/ and state/");
+    if cleaned.legacy_gradle_home {
+        ui.info(format!(
+            "Gradle now uses {} for every build, shared with ./gradlew",
+            gradle_user_home.display()
+        ));
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
@@ -73,7 +99,9 @@ mod tests {
         std::fs::write(home.dlcache().join("archive.zip"), vec![0u8; 4096]).expect("write");
         std::fs::write(home.downloads().join("partial.part"), vec![0u8; 1024]).expect("write");
 
-        let cleaned = home.clean_caches().expect("clean");
+        let cleaned = home
+            .clean_caches(Path::new("/home/user/.gradle"))
+            .expect("clean");
         assert_eq!(cleaned.bytes, 5120, "bytes: {}", cleaned.bytes);
         assert_eq!(cleaned.entries, 2);
 
@@ -91,7 +119,9 @@ mod tests {
         let home = AndxHome::at(dir.path());
         home.ensure_layout().expect("layout");
 
-        let cleaned = home.clean_caches().expect("clean");
+        let cleaned = home
+            .clean_caches(Path::new("/home/user/.gradle"))
+            .expect("clean");
         assert_eq!(cleaned.entries, 0);
         assert_eq!(cleaned.bytes, 0);
     }
@@ -109,6 +139,41 @@ mod tests {
 
         drop(held);
         assert!(home.active_locks().expect("active locks").is_empty());
+    }
+
+    #[test]
+    fn the_legacy_gradle_home_is_reclaimed_once_it_is_unused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = AndxHome::at(dir.path());
+        home.ensure_layout().expect("layout");
+
+        // Everything an older andx version put under `<root>/gradle`.
+        let legacy = home.legacy_gradle_home();
+        std::fs::create_dir_all(legacy.join("caches/modules-2")).expect("mkdir");
+        std::fs::write(legacy.join("caches/modules-2/agp.jar"), vec![0u8; 2048]).expect("write");
+
+        let cleaned = home
+            .clean_caches(Path::new("/home/user/.gradle"))
+            .expect("clean");
+        assert!(cleaned.legacy_gradle_home);
+        assert_eq!(cleaned.bytes, 2048);
+        assert!(!legacy.exists(), "the unused home must be gone");
+    }
+
+    #[test]
+    fn a_gradle_home_that_is_still_in_use_is_never_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = AndxHome::at(dir.path());
+        home.ensure_layout().expect("layout");
+
+        let in_use = home.legacy_gradle_home();
+        std::fs::create_dir_all(in_use.join("caches")).expect("mkdir");
+        std::fs::write(in_use.join("caches/keep.jar"), b"x").expect("write");
+
+        // Someone configured `[gradle] user_home` to point at it.
+        let cleaned = home.clean_caches(&in_use).expect("clean");
+        assert!(!cleaned.legacy_gradle_home);
+        assert!(in_use.join("caches/keep.jar").is_file());
     }
 
     #[test]

@@ -28,7 +28,7 @@ andx
 │   ├── update         更新已安装组件
 │   └── doctor         SDK 完整性检查（licenses、关键组件）
 ├── cache
-│   └── clean          删除 downloads/、cache/、tmp/ 内容；保留 toolchains/ 与 state/
+│   └── clean          删除 downloads/、cache/、tmp/ 内容与旧版遗留的 gradle/；保留 toolchains/ 与 state/
 ├── jdk
 │   ├── list           列出可用/已安装 JDK
 │   ├── install <v>    安装指定版本 JDK
@@ -53,11 +53,11 @@ andx
 
 | 命令 | 默认行为 |
 |---|---|
-| `init hello` | 在当前目录创建 `hello/`；模板 + `andx.toml` + `gradle wrapper`；若目标已存在且非空 → 报错（除非 `--force`，Phase 2） |
+| `init hello` | 在当前目录创建 `hello/`；模板 + `andx.toml` + `gradle wrapper`，并把已校验的 Gradle 分发放进 wrapper 的 home（`./gradlew` 因此不再下载）；若目标已存在且非空 → 报错（除非 `--force`，Phase 2） |
 | `build` | `assembleDebug`；自动确保 JDK/SDK/Gradle；APK 输出路径打印到 stdout（按约定路径 `app/build/outputs/apk/debug/app-debug.apk` 定位，不解析 Gradle 输出）；`--release` 需要 andx.toml `[signing]` 配置（见 project-format.md §2），未配置时报错而非静默降级；产物必须通过 build-tools 的 `apksigner verify`，未签名即失败 |
 | `run` | 构建后按同一约定路径定位 APK；恰好一台设备 → `adb install -r` + `aapt dump badging` 解析 launcher Activity + `am start`；多台设备 → 列出设备并提示 `--device <serial>`，退出码 1；无设备 → 交互引导创建/启动模拟器（`--yes` 自动创建默认 AVD），emulator 不可用（无 KVM）时打印设备选项并退出码 1 |
 | `doctor` | 按 toolchain.md §7 检查表逐项报告；缺失项附修复命令；最后输出整体 PASS/FAIL 摘要 |
-| `info` | 版本、`ANDX_HOME`（或默认 `~/.andx`）位置、生效配置来源（项目/全局/默认）、关键路径 |
+| `info` | 版本、`ANDX_HOME`（或默认 `~/.andx`）位置、生效配置来源（项目/全局/默认）、关键路径；含实际生效的 Gradle home 及其来源（环境变量/配置/默认） |
 
 ## 4. 错误消息规范
 
@@ -89,7 +89,7 @@ andx
 | 4 | 网络失败（且重试/镜像均失败） | 离线且无缓存、代理失效 |
 | 130 | 用户中断（SIGINT） | Ctrl-C |
 
-脚本可通过退出码区分错误类别；`--json` 输出（Phase 2）为脚本化提供结构化错误。
+脚本可通过退出码区分错误类别；`--json`（§10）为脚本化提供结构化结果与错误。
 
 ## 6. 输出规范
 
@@ -117,4 +117,35 @@ andx
 
 - `andx add <dependency>`（Phase 3，写 version catalog + app/build.gradle.kts）
 - `andx run --variant`
-- `andx --json` 结构化输出
+
+
+## 10. `--json` 输出（2026-12-04 交付）
+
+`--json` 下 stdout 只承载**一份** JSON 文档，进度、警告与人类可读的错误块仍在 stderr。
+
+```json
+{"schema":1,"command":"build","ok":true,"data":{"apk":"/…/app-debug.apk","release":false}}
+{"schema":1,"command":"sdk","ok":false,"error":{"kind":"environment","summary":"no Android SDK found","why":"…","fixable":true,"fix":"installs the SDK command-line tools automatically","hint":"andx build","exit_code":1}}
+```
+
+约定：
+
+- `schema` 是文档布局版本，只有破坏性变更才递增，新增字段不递增。
+- `command` 是**顶层**命令名（`sdk`，不是 `sdk list`）。
+- 成功带 `data`，失败带 `error`；退出码与人类模式完全一致，脚本可以只看其中一个。
+- 失败时也可能带 `data`（`doctor` 会附上逐项检查），解析时必须允许缺省。
+- 子进程输出（Gradle 任务日志等）在 `--json` 下转发到 stderr，绝不污染 stdout。实测 `andx --json build` 的 stdout 恰好一行且可直接被 JSON 解析。
+
+各命令的 `data` 载荷：
+
+| 命令 | `data` |
+|---|---|
+| `info` | `version`、`andx_home`、`toolchains`、`cache`、`state`、`gradle_home`、`gradle_home_source`（`GRADLE_USER_HOME`/`[gradle] user_home`/`default`）、`project`（可空） |
+| `doctor` | `passed`、`problems`、`checks[]{name,status,detail}`（`status` 为 `ok`/`warn`/`info`） |
+| `build` | `apk`、`release` |
+| `jdk list` | `jdks[]{major,version,source,home}` |
+| `sdk list` | `sdks[]{label,root,platforms,build_tools,platform_tools,emulator,system_images,cli}` |
+| `emulator list` | `avds[]{name,target}` |
+| 其余命令 | `{}`：尚未定义载荷，但结构化**错误**对它们同样生效 |
+
+`doctor` 的每一行都先被记录成数据再渲染，所以文本与 JSON 不可能各说各话。

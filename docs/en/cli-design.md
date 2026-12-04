@@ -24,8 +24,11 @@ andx
 ├── sdk
 │   ├── list           List installed/available SDK components
 │   ├── install <api>  Install platform, build-tools, platform-tools (build-tools is AGP's default revision, not `<api>.0.0`)
+│   ├── uninstall <pkg> Remove an installed platform / build-tools / system image (andx-managed SDKs only; asks first)
 │   ├── update         Update installed components
 │   └── doctor         SDK integrity check (licenses, key components)
+├── cache
+│   └── clean          Delete downloads/, cache/, tmp/ contents and the legacy gradle/; keep toolchains/ and state/
 ├── jdk
 │   ├── list           List available/installed JDKs
 │   ├── install <v>    Install a JDK version
@@ -50,11 +53,11 @@ Common global options:
 
 | Command | Default behavior |
 |---|---|
-| `init hello` | Creates `hello/` in the current dir; template + `andx.toml` + `gradle wrapper`; if the target exists and is non-empty → error (unless `--force`, Phase 2) |
+| `init hello` | Creates `hello/` in the current dir: template + `andx.toml` + `gradle wrapper`, and places the verified Gradle distribution in the wrapper's home (so `./gradlew` does not download it); if the target exists and is non-empty → error (unless `--force`, Phase 2) |
 | `build` | `assembleDebug`; auto-ensures JDK/SDK/Gradle; prints the APK output path to stdout (located at the conventional path `app/build/outputs/apk/debug/app-debug.apk`; Gradle output is not parsed); `--release` requires the `[signing]` section in andx.toml (see project-format.md §2) and errors when unconfigured instead of silently degrading; the artifact must pass build-tools' `apksigner verify`, otherwise the build fails |
 | `run` | Builds, then locates the APK at the same conventional path; exactly one device → `adb install -r` + launcher Activity resolved via `aapt dump badging` + `am start`; multiple devices → list them, hint `--device <serial>`, exit code 1; no device → interactively offer to create/start an emulator (`--yes` auto-creates a default AVD), and where emulators are unavailable (no KVM) print device options and exit code 1 |
 | `doctor` | Reports each item from the toolchain.md §7 checklist; missing items get fix commands; final overall PASS/FAIL summary |
-| `info` | Version, `ANDX_HOME` (or default `~/.andx`) location, effective config sources (project/global/default), key paths |
+| `info` | Version, `ANDX_HOME` (or default `~/.andx`) location, effective config sources (project/global/default), key paths, and the effective Gradle home with its source (environment/config/default) |
 
 ## 4. Error Message Spec
 
@@ -86,7 +89,7 @@ Format rules:
 | 4 | Network failure (retries & mirrors exhausted) | offline without cache, dead proxy |
 | 130 | Interrupted (SIGINT) | Ctrl-C |
 
-Scripts can distinguish categories by exit code; `--json` output (Phase 2) provides structured errors.
+Scripts can distinguish categories by exit code; `--json` (§10) provides structured results and errors.
 
 ## 6. Output Spec
 
@@ -114,4 +117,35 @@ Scripts can distinguish categories by exit code; `--json` output (Phase 2) provi
 
 - `andx add <dependency>` (Phase 3; writes version catalog + app/build.gradle.kts)
 - `andx run --variant`
-- `andx --json` structured output
+
+
+## 10. `--json` Output (delivered 2026-12-04)
+
+Under `--json`, stdout carries **one** JSON document; progress, warnings and the human error block stay on stderr.
+
+```json
+{"schema":1,"command":"build","ok":true,"data":{"apk":"/…/app-debug.apk","release":false}}
+{"schema":1,"command":"sdk","ok":false,"error":{"kind":"environment","summary":"no Android SDK found","why":"…","fixable":true,"fix":"installs the SDK command-line tools automatically","hint":"andx build","exit_code":1}}
+```
+
+Rules:
+
+- `schema` versions the layout; only breaking changes bump it, additive fields do not.
+- `command` is the **top-level** command (`sdk`, not `sdk list`).
+- Success carries `data`, failure carries `error`; exit codes are identical to human mode, so a script may rely on either.
+- `data` may also appear on failure (`doctor` includes its checks), so parsers must treat it as optional.
+- Subprocess output (the Gradle task log) is forwarded to stderr under `--json` and can never pollute stdout: `andx --json build` was measured to produce exactly one parseable line.
+
+Payloads:
+
+| Command | `data` |
+|---|---|
+| `info` | `version`, `andx_home`, `toolchains`, `cache`, `state`, `gradle_home`, `gradle_home_source` (`GRADLE_USER_HOME` / `[gradle] user_home` / `default`), `project` (nullable) |
+| `doctor` | `passed`, `problems`, `checks[]{name,status,detail}` (`status` is `ok`/`warn`/`info`) |
+| `build` | `apk`, `release` |
+| `jdk list` | `jdks[]{major,version,source,home}` |
+| `sdk list` | `sdks[]{label,root,platforms,build_tools,platform_tools,emulator,system_images,cli}` |
+| `emulator list` | `avds[]{name,target}` |
+| everything else | `{}` — no payload defined yet, structured **errors** still apply |
+
+Every `doctor` row is recorded as data before it is printed, so the text and the JSON cannot disagree.

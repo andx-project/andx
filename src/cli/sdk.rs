@@ -47,6 +47,30 @@ fn list(ui: &Ui, _opts: &GlobalOptions) -> Result<()> {
             .hint("andx build"));
     }
 
+    if ui.json() {
+        let sdks: Vec<serde_json::Value> = candidates
+            .iter()
+            .map(|candidate| {
+                let summary = android_sdk::installed_summary(&candidate.root);
+                serde_json::json!({
+                    "label": candidate.label(),
+                    "root": candidate.root.path().display().to_string(),
+                    "platforms": summary.platforms,
+                    "build_tools": summary.build_tools,
+                    "platform_tools": summary.platform_tools,
+                    "emulator": summary.emulator,
+                    "system_images": summary.system_images,
+                    "cli": cli_label(&candidate.cli),
+                })
+            })
+            .collect();
+        ui.emit_json(&crate::json::success(
+            "sdk",
+            serde_json::json!({ "sdks": sdks }),
+        ));
+        return Ok(());
+    }
+
     for candidate in &candidates {
         ui.result(format!("sdk: {}", candidate.label()));
         let summary = android_sdk::installed_summary(&candidate.root);
@@ -92,6 +116,15 @@ fn list(ui: &Ui, _opts: &GlobalOptions) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Machine-readable SDK CLI flavour, matching the human wording above.
+fn cli_label(cli: &Option<android_sdk::SdkCli>) -> &'static str {
+    match cli {
+        Some(android_sdk::SdkCli::Modern(_)) => "android sdk",
+        Some(android_sdk::SdkCli::Legacy(_)) => "sdkmanager (deprecated)",
+        None => "missing",
+    }
 }
 
 fn install(ui: &Ui, opts: &GlobalOptions, api: &str) -> Result<()> {

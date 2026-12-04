@@ -29,12 +29,23 @@ pub struct Options {
     pub jdk_mirror: Option<String>,
     pub gradle_mirror: Option<String>,
     pub strict_mirror: bool,
+    /// `[gradle] user_home` — a fallback for `GRADLE_USER_HOME`.
+    pub gradle_user_home: Option<PathBuf>,
 }
 
 impl Options {
     /// True when andx may download and install components.
     pub fn may_install(&self) -> bool {
         !self.no_install && !self.offline
+    }
+
+    /// The Gradle user home every child process must use.
+    ///
+    /// Shared with `./gradlew` on purpose: dependencies downloaded by
+    /// `andx build` are then already there for the wrapper, and vice versa
+    /// (`docs/cache.md` §7).
+    pub fn gradle_user_home(&self) -> Result<PathBuf> {
+        Ok(crate::gradle::wrapper::user_gradle_home(self.gradle_user_home.as_deref())?.path)
     }
 
     /// Builds a downloader configured with this invocation's network settings.
@@ -57,6 +68,8 @@ pub struct Environment {
     pub sdk: SdkInstallation,
     /// Directory used as `ANDROID_SDK_HOME` (holds `.android/debug.keystore`).
     pub android_user_home: PathBuf,
+    /// Directory used as `GRADLE_USER_HOME` — the wrapper's home, shared.
+    pub gradle_user_home: PathBuf,
 }
 
 impl Environment {
@@ -76,10 +89,12 @@ impl Environment {
             .sdk
             .root
             .env_pairs(&self.jdk.home, &self.android_user_home);
-        // Gradle needs a writable user home for its native libraries and caches.
+        // Gradle needs a writable user home for its native libraries, its
+        // dependency cache and the wrapper distributions. Pointing it at the
+        // user's own `~/.gradle` keeps `andx build` and `./gradlew` in sync.
         pairs.push((
             "GRADLE_USER_HOME".to_string(),
-            self.home.root().join("gradle").display().to_string(),
+            self.gradle_user_home.display().to_string(),
         ));
         pairs
     }
@@ -299,6 +314,7 @@ pub fn resolve(
 
     Ok(Environment {
         android_user_home: home.state(),
+        gradle_user_home: options.gradle_user_home()?,
         home,
         jdk,
         sdk,
@@ -365,6 +381,7 @@ mod tests {
         let home = AndxHome::at("/andx");
         let env = Environment {
             android_user_home: PathBuf::from("/andx/state"),
+            gradle_user_home: PathBuf::from("/home/user/.gradle"),
             home,
             jdk: JdkInstallation {
                 home: PathBuf::from("/jdk21"),
@@ -393,6 +410,6 @@ mod tests {
         assert_eq!(get("ANDROID_SDK_ROOT"), "/sdk");
         assert_eq!(get("ANDROID_SDK_HOME"), "/andx/state");
         assert_eq!(get("ANDROID_USER_HOME"), "/andx/state/.android");
-        assert_eq!(get("GRADLE_USER_HOME"), "/andx/gradle");
+        assert_eq!(get("GRADLE_USER_HOME"), "/home/user/.gradle");
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "andx"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -8,6 +8,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 directories = "6.0.0"
 flate2 = "1.1.11"
 fs2 = "0.4.3"
+md-5 = "0.11.0"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "socks", "json"] }
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }

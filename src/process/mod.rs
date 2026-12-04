@@ -242,6 +242,41 @@ pub fn run_inherit(spec: &CommandSpec) -> Result<ExitStatus> {
     Ok(status)
 }
 
+/// Runs `spec` with the child's stdout forwarded to our stderr.
+///
+/// `--json` reserves stdout for a single document, but streaming tools (Gradle,
+/// adb, avdmanager) write progress there. Forwarding keeps that output visible
+/// on the diagnostic stream without letting it corrupt the document.
+pub fn run_inherit_stdout_to_stderr(spec: &CommandSpec) -> Result<ExitStatus> {
+    let command_text = spec.display();
+    let status = with_exec_retry(|| spawn_forwarding_stdout(spec)).map_err(|err| {
+        Error::build(format!("failed to run {command_text}"))
+            .why(err.to_string())
+            .caused_by(err)
+    })?;
+    Ok(status)
+}
+
+fn spawn_forwarding_stdout(spec: &CommandSpec) -> std::io::Result<ExitStatus> {
+    let mut child = spec
+        .to_command()
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+
+    let mut stdout = child.stdout.take().expect("stdout was piped");
+    let forward = std::thread::spawn(move || {
+        let mut stderr = std::io::stderr();
+        // A closed stderr must not be reported as a build failure.
+        let _ = std::io::copy(&mut stdout, &mut stderr);
+    });
+
+    let status = child.wait();
+    let _ = forward.join();
+    status
+}
+
 /// Convenience wrapper for "run and capture, require success".
 pub fn run_checked(spec: &CommandSpec) -> Result<Output> {
     let output = run_capture(spec)?;

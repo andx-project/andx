@@ -134,7 +134,12 @@ andx emulator start   → start and wait for boot (adb wait-for-device + sys.boo
 - After `andx init`, run `gradle wrapper --gradle-version <version>` to generate `gradlew` and `gradle/wrapper/`.
 - The generated `gradle-wrapper.properties` points to `services.gradle.org` (portable), **not** to an andx-local path.
 - Effect: `andx build` uses the andx-managed Gradle; after deleting andx, `./gradlew` still builds independently (Principle 5).
-- Optional optimization (Phase 2): pre-seed the already-downloaded distribution into `~/.gradle/wrapper/dists` to avoid duplicate wrapper downloads.
+- **Distribution pre-seeding (delivered 2026-12-04)**: after `andx init` writes the wrapper, the verified archive is placed where the wrapper looks for it, `$GRADLE_USER_HOME/wrapper/dists/gradle-<version>-bin/<hash>/` (`~/.gradle` when `GRADLE_USER_HOME` is unset), where `<hash>` is the MD5 of the distribution URL in base 36. The wrapper then unpacks locally instead of downloading.
+  - Only the archive is placed: unpacking, the `.ok` marker and the `.lck` lock stay Gradle's business, so a half-written andx directory can never be mistaken for a finished install.
+  - Hard-linked when both paths share a filesystem (measured: same inode as `cache/dlcache/`, 0 extra bytes); otherwise an atomic copy via a `.seed` staging file and rename.
+  - Offline check (`unshare -n`, no DNS): `./gradlew --version` exits 0 after seeding and 1 without it (`Install.forceFetch` fails).
+  - Dependencies are shared too: `andx build` and `./gradlew` now use the same `GRADLE_USER_HOME` (cache.md §7), so the AGP/Compose artifacts andx fetched are reused by the wrapper — `./gradlew assembleDebug` was verified inside a network-less namespace.
+  - `andx init --sync` seeds too, so existing projects benefit without being recreated; if the archive is not in the download cache the step is skipped silently and sync's result is unchanged.
 
 ### 5.3 Invocation Convention
 
@@ -143,7 +148,7 @@ andx build →  [ensure JDK/SDK/Gradle] → gradle assembleDebug
 andx run   →  [ensure + build] → adb install → am start
 ```
 
-Environment injection: `JAVA_HOME=<jdk>`, `ANDROID_HOME=<sdk>`, `ANDROID_SDK_ROOT=<sdk>` (both set for legacy tools), `GRADLE_USER_HOME` (not set by default; reuse `~/.gradle`, see cache.md).
+Environment injection: `JAVA_HOME=<jdk>`, `ANDROID_HOME=<sdk>`, `ANDROID_SDK_ROOT=<sdk>` (both set for legacy tools), `GRADLE_USER_HOME=<env var | [gradle] user_home | ~/.gradle>` (shared with `./gradlew`, see cache.md §7).
 
 ## 6. How AGP/Kotlin Versions Relate to andx.toml
 

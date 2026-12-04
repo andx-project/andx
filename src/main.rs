@@ -8,6 +8,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let ui = cli.ui();
 
+    // The JSON document is written by the dispatcher, which owns the same `Ui`
+    // the command used; main only renders the human block on stderr.
     match cli::execute(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

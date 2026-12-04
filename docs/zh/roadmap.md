@@ -1,6 +1,6 @@
 # andx 路线图
 
-> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入与缓存/SDK 管理已发布 v0.2.0
+> 状态：Phase 0 评审通过（2026-12-02）；Phase 1 已发布 v0.1.2；Phase 2 的导入、缓存/SDK 管理、wrapper 分发预置与 `--json` 已交付（最新发布 v0.3.0）
 > 关联文档：全部 docs/
 
 ## 1. 阶段总览
@@ -319,6 +319,103 @@ size:     81.4 MB
 
 测试：255 单元 + 29 CLI（新增缓存清理、锁占用拒绝、包名解析、非 andx SDK 拒绝、共享包拒绝、未安装包幂等）。
 
+### wrapper 分发预置（2026-12-04）
+
+Phase 2 的最后一项体验缺口：`andx build` 用 andx 管理的 Gradle，项目里的 `./gradlew` 却会重新下载同一份分发包——网络差或离线时表现为「andx 能构建、`./gradlew` 卡住」。
+
+实现只做一件事：把已校验的压缩包放到 wrapper 自己查找的位置，其余交给 Gradle。
+
+| 决定 | 理由 |
+|---|---|
+| 只放 zip，不写 `.ok`、不解压 | 解压、标记、加锁都是 Gradle 的职责；andx 中途被打断时，wrapper 不会把半成品当成已完成的安装 |
+| 路径 `<GRADLE_USER_HOME>/wrapper/dists/gradle-<v>-bin/<MD5-base36(URL)>/` | 这是 `PathAssembler` 的命名规则，用机器上真实的目录 `gradle-8.9-bin/90cnw93cvbtalezasaz0blq0a` 反查确认 |
+| 同文件系统用硬链接 | 压缩包 135 MB，实测与 `cache/dlcache/` 共享 inode，额外占用 0 字节；跨设备才退化为原子复制 |
+| 目标 home 取 `GRADLE_USER_HOME` 或 `~/.gradle` | `./gradlew` 不认识 `andx.toml`，只有环境变量与用户主目录能决定它的 home |
+| 失败只警告，`--sync` 也尽力预置 | 走到这一步项目已经可用，预置只是优化；已有项目无需重建即可受益 |
+
+验收证据：
+
+```text
+$ andx init hello
+✓ Gradle wrapper generated
+✓ pre-placed Gradle 9.9.3 for ./gradlew
+
+$ ls ~/.gradle/wrapper/dists/gradle-9.9.3-bin/*/
+gradle-9.9.3-bin.zip          # 链接数 2，与 cache/dlcache 同一 inode
+
+$ unshare -n ./gradlew --version     # 无网络、无 DNS
+Gradle 9.9.3 … exit 0
+
+$ unshare -n ./gradlew --version     # 同一工程，不预置
+org.gradle.wrapper.Install.forceFetch … exit 1
+```
+
+顺带发现一处文档与实现的分歧：`andx build` 注入的 `GRADLE_USER_HOME` 是 `$ANDX_HOME/gradle`，因此 `./gradlew` 与 `andx build` 只共享**分发**，不共享依赖缓存（`~/.andx/gradle` 实测 923 MB，切换后需重新下载 AGP/Compose 依赖）。已作为已知差距记入 cache.md §7，并在下一节关闭。
+
+测试：265 单元 + 29 CLI。
+
+### Gradle home 统一（2026-12-04）
+
+写预置文档时核对 cache.md §7，发现设计早就写明了、实现却没跟上：中英两版文档与 toolchain.md §5.3 都说"默认复用 `~/.gradle`"，`GlobalConfig::gradle_user_home()` 也一直存在，**但没有任何调用方**——`Environment::env_pairs()` 注入的是 `$ANDX_HOME/gradle`。
+
+后果可测量：`~/.andx/gradle` 923 MB、`~/.gradle` 489 MB，两份互不相干；`andx build` 之后改跑 `./gradlew` 要重新下载约 500 MB 依赖（冷启动 8–16 分钟）。上一轮的预置只解决了其中 135 MB 的分发包。
+
+解析顺序定为 **`GRADLE_USER_HOME` 环境变量 → `[gradle] user_home` → `~/.gradle`**：
+
+- 环境变量优先是刻意的：只要 shell 里导出了它，`andx build` 与 `./gradlew` 必然指向同一份缓存。这条不变量比"配置文件永远最高优先级"更值钱。
+- `[gradle] user_home` 因此是"环境没设时的兜底"，适合把 home 固定在配置里。
+- `andx info` 打印生效值与来源（`GRADLE_USER_HOME` / `[gradle] user_home` / `default`），不用猜到底用了哪个。
+
+迁移与回收：
+
+```text
+$ andx cache clean
+✓ removed 3 entries and the old andx Gradle cache (1.1 GB)
+kept: toolchains/ and state/
+Gradle now uses /home/rwen/.gradle for every build, shared with ./gradlew
+```
+
+`cache clean` 会删除旧版遗留的 `$ANDX_HOME/gradle`，但**仅当它不等于当前生效的 Gradle home**——有人把 `[gradle] user_home` 指向那里时不删。本机实测回收 923 MB。
+
+验收（真实构建，非 mock）：
+
+```text
+default 规则：HOME=/home/rwen/probe-home andx build --offline
+              → /home/rwen/probe-home/.gradle/{caches,daemon,native,notifications}
+env 规则：    GRADLE_USER_HOME=/home/rwen/probe-env-gradle andx build --offline
+              → /home/rwen/probe-env-gradle/… 同样出现
+旧 home：     ~/.andx/gradle 的 mtime 仍是 2026-12-03（未被触碰）
+```
+
+测试：269 单元 + 30 CLI（新增解析优先级 3 例、旧 home 回收与"在用则不删"各 1 例、`andx info` 报告来源 1 例）。
+
+### `--json` 结构化输出（2026-12-04）
+
+Phase 2 的第二项：让脚本可靠消费 andx。难点不在打印 JSON，而在**保证 stdout 只有一份文档**。
+
+三个会让文档失效的地方，逐个处理：
+
+| 风险 | 处理 |
+|---|---|
+| Gradle 任务日志直接写 stdout（`run_inherit`） | `--json` 下改为「管道 + 转发线程」，子进程 stdout 全部进 stderr；实测 `andx --json build` 的 stdout 恰好一行 |
+| 人类可读的 `✓ / info` 行也在 stdout | `Ui` 在 json 模式直接不打印它们（进度、警告仍在 stderr） |
+| 命令失败时只打印错误文本 | 失败也输出文档：`ok:false` + `error{kind,summary,why,fixable,fix,hint,exit_code}`，退出码不变 |
+
+`doctor` 被重构成「先记录成数据，再渲染成文本」：每一行是 `{name,status,detail}`，所以文本与 JSON 不可能各说各话。失败时文档仍带 `data.checks`，脚本既知道失败也知道**哪几行**失败。
+
+```text
+$ andx --json info
+{"command":"info","data":{"andx_home":"/home/user/.andx",…,"gradle_home":"/home/user/.gradle","gradle_home_source":"default"},"ok":true,"schema":1}
+
+$ andx --json doctor --no-install        # 无 SDK
+{"command":"doctor","data":{"checks":[…],"passed":false,"problems":["sdk"]},"error":{"exit_code":1,"kind":"environment",…},"ok":false,"schema":1}
+[exit 1]
+```
+
+约定：`schema` 只在破坏性变更时递增；`command` 是顶层命令名；成功带 `data`、失败带 `error`，失败时 `data` 可缺省。尚未定义载荷的命令返回 `data:{}`，但结构化错误对它们同样生效。
+
+测试：271 单元 + 34 CLI（新增单文档、`doctor` 失败仍带检查、stdout 无人类文本、失败文档四段式等用例）。
+
 ### MVP 验收标准（干净 Linux 机器，无需 Android Studio）
 
 ```bash
@@ -339,8 +436,9 @@ andx run           # 安装并启动
 - ✅ `andx cache clean`（清空缓存内容、保留 `toolchains/` 与 `state/`；有活跃锁时拒绝）
   - ⚠️ 仍适用（本轮实测发现）：删除 `toolchains/gradle/<v>` 时若该版本的 Gradle **daemon 仍在运行**，后续构建会因 daemon 持有已删除分发的 classpath 而报 `NoSuchFileException: …/gradle-runtime-api-info-<v>.jar`。删除类命令必须先停掉对应 daemon（`gradle --stop`）或拒绝删除正在使用的工具链。
 - ✅ `andx init .` 导入已有项目（生成 6 行 `andx.toml`，Gradle 仍是事实源；本轮交付）
-- ⬜ wrapper dists 预置（避免 `./gradlew` 重复下载）
-- ⬜ `--json` 结构化输出（错误与查询类命令）
+- ✅ wrapper dists 预置（`andx init`/`--sync` 把已校验分发放进 wrapper 的 home；离线 `./gradlew` 实测通过）
+- ⬜ **`./gradlew` 缺少 SDK 定位**（2026-12-04 验收发现）：`andx init` 不写 `local.properties`，`andx build` 靠注入 `ANDROID_HOME` 才能定位 SDK。因此脱离 andx 直接跑 `./gradlew assembleDebug` 会报 `SDK location not found`——与"删除 andx 仍可独立构建"的承诺仍有差距。建议在 `andx build`/`--sync` 解析出 SDK 后写入 `local.properties` 的 `sdk.dir`（保留用户其它键），init 时若 SDK 已存在也写，避免为了写文件而触发下载。
+- ✅ `--json` 结构化输出（`info`/`doctor`/`build`/`jdk list`/`sdk list`/`emulator list` 有载荷；所有命令都有结构化错误；stdout 保证单文档）
 - ⬜ 兼容矩阵在线元数据（替代 Phase 1 硬编码，评审结论 16）
 - ⬜ 真实企业代理环境验证（当前只有本地 mock server 覆盖）
 

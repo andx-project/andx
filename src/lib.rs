@@ -16,6 +16,7 @@ pub mod error;
 pub mod gradle;
 pub mod i18n;
 pub mod jdk;
+pub mod json;
 pub mod net;
 pub mod process;
 pub mod project;
