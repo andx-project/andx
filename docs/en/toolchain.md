@@ -76,7 +76,7 @@ Online supplementation is needed
 
 **Metadata source and schema:**
 
-Clients read only `compat/compat-v1.json` as published by this repository: a GitHub Action periodically checks official version information and opens a PR, which is merged only after maintainer review and a real `assembleDebug`. Users' machines never assemble a matrix from several upstream XML/JSON documents at runtime — a format change or outage upstream must not affect a build.
+Clients read only `compat/compat-v1.json` as published by this repository. Maintainers update it by hand using the re-verification recipe in §1; a GitHub Action can draft the change PR later, but a human still reviews it and runs a real `assembleDebug` before merging. Clients never aggregate upstream sources themselves — a format change or outage upstream must not affect a build.
 
 `schema = 1` contains `generated_at`, AGP rows (`version`, `min_gradle`, `min_jdk`, `max_api`, optional `verified_at`/`sources`), and independent Gradle `max_jdk` rows. `sources` is audit evidence and is never fetched at runtime. The document **must not contain** toolchain download URLs, executable commands, or template defaults, so it cannot redirect downloads or change `andx init` output.
 

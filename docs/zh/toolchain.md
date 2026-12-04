@@ -71,7 +71,7 @@
 
 **元数据来源与 schema：**
 
-客户端只读本仓库发布的 `compat/compat-v1.json`：GitHub Actions 定期核对官方版本信息并提交 PR，维护者审核并跑真实 `assembleDebug` 后才合并。不在用户机器上实时拼接多个上游 XML/JSON——那样任何一个上游改格式或不可达都会牵连构建。
+客户端只读本仓库发布的 `compat/compat-v1.json`。该文件目前由维护者按 §1 的复核方式核对官方版本后手工更新；后续可由 GitHub Actions 起草变更 PR，但仍需人工审核并跑真实 `assembleDebug` 后才合并。客户端自身不聚合上游数据源——那样任何一个上游改格式或不可达都会牵连构建。
 
 `schema = 1` 包含 `generated_at`、AGP 行（`version`、`min_gradle`、`min_jdk`、`max_api`，可选 `verified_at`/`sources`）与独立的 Gradle `max_jdk` 行。`sources` 只是审计证据，运行时不访问。文档**不得包含**工具链下载 URL、可执行命令或模板默认版本，因此无法重定向下载或改变 `andx init` 的产物。
 

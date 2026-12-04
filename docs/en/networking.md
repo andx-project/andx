@@ -109,7 +109,7 @@ maven = "https://mirror.example.com/maven/google"
 - Unlike large toolchain archives, metadata has its own 10 s timeout, a single attempt, a 256 KiB size cap, and its own schema/field validation. Refresh failure is not a build error; degrade through the last-known-good cache to the built-in baseline as specified in toolchain.md §1.1.
 - A failed refresh is not retried for an hour (marked by `cache/metadata/compat-v1.attempt`), so a machine that is offline without `--offline` does not stall on every build.
 - `--offline` makes no request but permits fresh or stale valid cache reads. TTL controls refresh attempts only; it does not invalidate cached data.
-- An andx-repository GitHub Action assists metadata generation, but publication requires maintainer review and a real build. Clients do not aggregate multiple upstream metadata sources themselves.
+- Maintainers verify the metadata using the recipe in toolchain.md §1, then publish it in this repository; clients never aggregate multiple upstream metadata sources themselves (a GitHub Action can draft the PR later, but review and a real build remain mandatory).
 - Tests cover unreachable hosts, HTTP errors, timeouts, truncated JSON, unknown schemas, invalid versions, duplicate rows, oversized documents, stale offline caches, the retry backoff, and an empty cache after `cache clean`; every case falls back to the built-in baseline without damaging the old cache.
 
 ## 9. TLS & Certificates
