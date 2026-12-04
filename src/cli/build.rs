@@ -113,6 +113,20 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
     let home = AndxHome::resolve()?;
     let options = opts.toolchain_options(&home)?;
 
+    // Report an unusable combination before downloading anything. Known versions
+    // are judged from the built-in tables, without a network request.
+    let compatibility = toolchain::verify_compatibility(&manifest, &home, &options)?;
+    ui.debug(format!(
+        "compatibility rules: {} ({}{})",
+        compatibility.source,
+        compatibility.snapshot,
+        if compatibility.stale { ", stale" } else { "" }
+    ));
+    if let Some(gap) = compatibility.gap() {
+        ui.warn(gap);
+        ui.info(format!("  {}", toolchain::Compatibility::GAP_EXPLANATION));
+    }
+
     ui.step(1, 3, "resolving the toolchain");
     let environment = toolchain::resolve(&manifest, home.clone(), &options, ui)?;
     record_sdk_location(ui, &cwd, environment.sdk.root.path());

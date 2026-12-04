@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-02T00:00:00Z",
+  "agp": [
+    {
+      "version": "9.5",
+      "min_gradle": "9.5.0",
+      "min_jdk": 17,
+      "max_api": 37,
+      "verified_at": "2026-12-02",
+      "sources": ["https://developer.android.com/build/releases/gradle-plugin"]
+    },
+    {
+      "version": "9.4",
+      "min_gradle": "9.5.0",
+      "min_jdk": 17,
+      "max_api": 37,
+      "verified_at": "2026-12-02",
+      "sources": ["https://developer.android.com/build/releases/gradle-plugin"]
+    },
+    {
+      "version": "9.3",
+      "min_gradle": "9.5.0",
+      "min_jdk": 17,
+      "max_api": 37,
+      "verified_at": "2026-12-02",
+      "sources": ["https://developer.android.com/build/releases/gradle-plugin"]
+    },
+    {
+      "version": "8.13",
+      "min_gradle": "8.13",
+      "min_jdk": 17,
+      "max_api": 36,
+      "verified_at": "2026-12-02",
+      "sources": ["https://developer.android.com/build/releases/gradle-plugin"]
+    }
+  ],
+  "gradle_max_jdk": [
+    { "version": "9.9", "max_jdk": 25 },
+    { "version": "9.8", "max_jdk": 25 },
+    { "version": "9.7", "max_jdk": 25 },
+    { "version": "9.6", "max_jdk": 25 },
+    { "version": "9.5", "max_jdk": 24 },
+    { "version": "9.0", "max_jdk": 24 },
+    { "version": "8.14", "max_jdk": 24 },
+    { "version": "8.13", "max_jdk": 23 }
+  ]
+}

@@ -34,6 +34,52 @@
 
 > 复核方式（发布新版本前必须重跑）：AGP 版本取 `dl.google.com/dl/android/maven2/com/android/application/com.android.application.gradle.plugin/maven-metadata.xml`；Compose BOM 取 `.../androidx/compose/compose-bom/maven-metadata.xml`；Gradle 取 `services.gradle.org/versions/current`；SDK 包取 `repository2-4.xml`；内置 Kotlin 取 AGP 自身 POM 的 `kotlin-gradle-plugin` 依赖版本。
 
+### 1.1 在线兼容矩阵：策略 A（2026-12-04 交付）
+
+在线元数据是**内置基线的按需补充**，不是替代品。内置矩阵与模板默认版本继续随 andx 二进制发布；远程出现新版本时，不会自动改变 `andx init` 生成的 AGP、Gradle、JDK、Kotlin、Compose BOM 或 SDK 版本。
+
+**匹配与校验顺序：**
+
+1. 版本解析为结构化版本号后按 `(major, minor)` 精确匹配矩阵行，不做字符串前缀匹配（`9.50.0` 不会命中 `9.5`）。
+2. 先执行与 AGP 无关的独立约束：即便 AGP 未知，已知的 Gradle ↔ JDK 上限仍会执行（旧实现在此提前返回成功，会让一个无法启动的 Gradle 被判定为正常）。
+3. AGP 与 Gradle 所需规则都已内置时直接使用基线，不访问网络。
+4. 仅当显式声明的 AGP 或 Gradle 超出内置覆盖范围时，才读取在线元数据缓存；需要刷新时通过统一 `Downloader` 请求一个固定 HTTPS URL，不增加镜像或候选源切换。
+5. 有效在线规则用于补充校验与修正建议，但不能覆盖或放宽内置已知行；已知行需要修正时通过新版 andx 发布。
+6. 所有已知约束执行完后仍有未知版本，只警告“andx 无法提前验证此组合”，交给官方 Gradle/AGP 判定；未知本身不是拒绝构建的理由。
+
+**降级顺序：**
+
+```text
+内置规则可直接判定
+  → 完成，无网络请求
+
+需要在线补充
+  → 有效的未过期缓存
+  → 固定 URL 刷新（短超时、至多一次尝试）
+  → 过期但结构有效的最后一份缓存
+  → 内置基线 + 未知版本警告
+```
+
+- `--offline` 完全跳过刷新但可使用缓存；缓存缺失/过期、远程超时、代理失败、HTTP 错误或 JSON 损坏都不会导致构建失败。
+- TTL（7 天）只决定何时**尝试刷新**，不决定缓存是否可用；过期缓存不是损坏缓存。
+- 新文档必须通过大小上限（256 KiB）、schema、版本号与字段范围校验，才原子替换最后一份有效缓存；校验失败不破坏旧缓存。
+- 刷新失败会写入 `cache/metadata/compat-v1.attempt` 标记，1 小时内不再重试。没有这个退避，一台没有加 `--offline` 的离线机器每次构建都要白等一次超时。
+- 普通成功路径不打印噪音；`andx doctor` 的 compatibility 行显示来源（`builtin`/`cache`/`network`）与生成日期，过期时额外提示；`doctor --json` 的 `compatibility` 字段暴露 `source`、`snapshot`、`stale`、`unknown`、`verified`。
+- 元数据请求是独立的短请求（10s 上限、单次尝试），不沿用大文件下载的“无整体读取超时 + 多次重试”策略。
+- `andx build`/`run` 在下载任何工具链之前先做这项校验，因此组合错误不会等到 SDK/JDK 装完才暴露。
+- 手动回到纯内置基线：删除 `cache/metadata/compat-v1.json` 后用 `--offline` 运行即可（缓存缺失时离线不会发请求）。这是排查“在线规则是否影响了判定”的最快方式。
+
+**元数据来源与 schema：**
+
+客户端只读本仓库发布的 `compat/compat-v1.json`：GitHub Actions 定期核对官方版本信息并提交 PR，维护者审核并跑真实 `assembleDebug` 后才合并。不在用户机器上实时拼接多个上游 XML/JSON——那样任何一个上游改格式或不可达都会牵连构建。
+
+`schema = 1` 包含 `generated_at`、AGP 行（`version`、`min_gradle`、`min_jdk`、`max_api`，可选 `verified_at`/`sources`）与独立的 Gradle `max_jdk` 行。`sources` 只是审计证据，运行时不访问。文档**不得包含**工具链下载 URL、可执行命令或模板默认版本，因此无法重定向下载或改变 `andx init` 的产物。
+
+**实现与测试：**
+
+- 规则与匹配在 `src/config/compat.rs`，文档/缓存/降级在 `src/config/compat_online.rs`，接线是 `src/toolchain/mod.rs` 的 `verify_compatibility`，被 `andx build`、`andx run` 与 `andx doctor` 共用。
+- 单元测试覆盖：精确 minor 匹配（`9.50.0` 不误匹配）、未知 AGP 仍执行 Gradle/JDK 上限、在线规则补位且不能放宽内置行、schema/字段/重复行/超大文档拒绝、无需补充时不发请求、过期缓存离线可用、坏刷新与 HTTP 错误保留旧缓存、失败后 1 小时内不重试，以及发布文件与内置基线一致（防止二进制与线上数据漂移）。
+
 ## 2. AGP 9 模板要点（已从官方 release notes 核实）
 
 - 最低 Gradle **9.5.0**、最低 JDK **17**、最大 API **37**。

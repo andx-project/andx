@@ -556,6 +556,77 @@ fn doctor_without_a_toolchain_fails_with_actionable_output() {
 }
 
 #[test]
+fn doctor_verifies_the_default_toolchain_from_the_builtin_matrix() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    std::fs::write(work.join("andx.toml"), "[project]\nname = \"probe\"\n").expect("manifest");
+
+    let output = sandbox.run(&work, &["--json", "doctor", "--offline", "--no-install"]);
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&output)).expect("stdout must be valid JSON");
+    let compat = &doc["data"]["compatibility"];
+
+    // Known versions are judged from the tables in the binary: no network, and
+    // nothing left unverified.
+    assert_eq!(compat["source"], serde_json::json!("builtin"));
+    assert_eq!(compat["verified"], serde_json::json!(true));
+    assert_eq!(compat["unknown"], serde_json::json!([]));
+}
+
+#[test]
+fn doctor_reports_a_version_this_release_cannot_judge() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    std::fs::write(
+        work.join("andx.toml"),
+        "[project]\nname = \"probe\"\n\n[agp]\nversion = \"9.6.0\"\n",
+    )
+    .expect("manifest");
+
+    let output = sandbox.run(&work, &["--json", "doctor", "--offline", "--no-install"]);
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&output)).expect("stdout must be valid JSON");
+    let compat = &doc["data"]["compatibility"];
+
+    assert_eq!(compat["verified"], serde_json::json!(false));
+    assert_eq!(compat["unknown"], serde_json::json!(["AGP 9.6.0"]));
+    assert!(
+        stderr(&output).contains("not pre-validated: AGP 9.6.0"),
+        "the terminal must say what could not be checked:\n{}",
+        stderr(&output)
+    );
+    // Unknown is not a failure: the official tools are the authority.
+    assert!(
+        !doc["data"]["problems"]
+            .as_array()
+            .expect("problems")
+            .contains(&serde_json::json!("compatibility")),
+        "an unknown version must not be a problem: {doc}"
+    );
+}
+
+#[test]
+fn doctor_reports_an_unusable_manifest_instead_of_ignoring_it() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    // Gradle 8.0 cannot satisfy AGP 9.5.3, so the manifest itself is rejected.
+    std::fs::write(
+        work.join("andx.toml"),
+        "[project]\nname = \"probe\"\n\n[gradle]\nversion = \"8.0\"\n",
+    )
+    .expect("manifest");
+
+    let output = sandbox.run(&work, &["doctor", "--offline", "--no-install"]);
+
+    assert_eq!(code(&output), 1);
+    let text = stderr(&output);
+    assert!(
+        text.contains("requires Gradle"),
+        "doctor must surface the manifest error:\n{text}"
+    );
+}
+
+#[test]
 fn sdk_list_without_an_sdk_reports_an_actionable_error() {
     let sandbox = Sandbox::new();
     let output = sandbox.run(&sandbox.work(), &["sdk", "list"]);

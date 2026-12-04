@@ -29,7 +29,7 @@ ${ANDX_HOME:-~/.andx}/
 ├── downloads/                       # downloaded archives (deletable)
 │   └── <sha256(url)[:12]>.part      #   .part = incomplete/unverified
 ├── cache/                           # non-tool cache (deletable)
-│   ├── metadata/                    #   repository2-3.xml, catalog JSON, etc.
+│   ├── metadata/                    #   repository XML, catalog JSON, compat-v1.json, etc.
 │   └── dlcache/                     #   final location of verified archives
 ├── state/                           # user state (do not casually delete)
 │   ├── licenses-accepted.json       #   accepted SDK license records
@@ -99,6 +99,7 @@ Key points:
 ## 8. Disk Usage & Cleanup
 
 - `andx cache clean` (Phase 2): clears `downloads/`, `cache/`, and stale `tmp/` leftovers.
+  - Strategy A's online compatibility cache lives under `cache/metadata` and may be removed by cleanup. The last-known-good document remains usable after its TTL expires, and a new document replaces it atomically only after full validation. Missing or corrupt cache data always falls back to the binary's built-in matrix, so default-project correctness is unaffected. The sibling `compat-v1.attempt` marker only records a failed refresh (it drives the one-hour backoff); deleting it costs at most one extra attempt.
 - `andx sdk doctor` can report SDK usage and unused platform packages.
 - `andx sdk uninstall <pkg>` (delivered in v0.2.0): removes a platform, build-tools revision or system image. Only **andx-managed** SDKs are eligible (an `ANDROID_HOME` or system SDK belongs to the user or Android Studio and is refused); `platform-tools` and `emulator` cannot be removed because every build and andx itself depend on them; `--yes` is required, and the exact path and size are printed first.
 - It also removes the legacy `$ANDX_HOME/gradle` home from earlier versions, unless that directory is the Gradle home currently in effect (§7).

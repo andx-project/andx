@@ -4,6 +4,7 @@
 //! `docs/architecture.md` §3.
 
 pub mod compat;
+pub mod compat_online;
 pub mod global;
 pub mod model;
 pub mod naming;

@@ -54,8 +54,8 @@ key_password_env = "ANDX_KEY_PASSWORD"
 
 ### 字段规则
 
-- **`[gradle] version` / `[agp] version` / `[kotlin] version` 均可省略**：省略时 andx 使用"已内置的兼容组合"（见 toolchain.md 矩阵），保证任意两个版本组合在矩阵内才被允许显式指定。
-- 显式指定时 andx 负责校验兼容性（AGP ↔ Gradle ↔ JDK ↔ compileSdk），不匹配给出可执行的修正建议。
+- **`[gradle] version` / `[agp] version` / `[kotlin] version` 均可省略**：省略时 andx 使用"已内置的兼容组合"（见 toolchain.md 矩阵）；在线元数据不会自动升级这些默认版本。
+- 显式指定时 andx 负责校验兼容性（AGP ↔ Gradle ↔ JDK ↔ compileSdk），不匹配给出可执行的修正建议。内置未覆盖的版本按策略 A 按需查询在线补充规则；查询失败或版本仍未知时只警告并交给官方工具判定，不会仅因“矩阵未收录”而拒绝。
 - **`[mirror]` 项目级只允许 `maven`**：它被写入生成的 settings.gradle.kts，随项目一起可复现；`jdk`/`gradle` 镜像影响工具链获取，属于环境行为，只允许写在全局配置。项目级出现其他键时报 `ConfigError`。
 - `compile_sdk` 改变时，`andx build` 前 andx 自动安装对应 platform 包。
 - **`andx_version` 由 andx 自动维护**：记录生成或最近一次 `init --sync` 时的 andx 版本。andx 升级导致模板常量变化时，用它检测模板漂移并对老项目提示 sync；缺失时按最老支持版本处理并提示。`init --sync` 会原地只改这一行（不重新序列化整个文件），因此用户的注释与格式不受影响。

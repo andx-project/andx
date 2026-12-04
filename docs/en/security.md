@@ -12,6 +12,7 @@
 | Overwritten/partial install | crash, concurrency | atomic install protocol (cache.md §5) |
 | Zip-slip path traversal | malicious zip archive | reject `..` and absolute paths during extraction |
 | Supply-chain poisoning | replaced crate or download source | minimal dependencies, pinned sources, checksums |
+| Tampered/corrupt compatibility metadata | wrongly rejects/accepts versions or redirects downloads | data-only schema, immutable known built-in rows, no download URLs/commands, size/field validation, atomic cache, built-in fallback |
 
 ## 2. Transport Security
 
@@ -77,6 +78,7 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
 - Dependencies stay within the candidate list in AGENTS.md; additions require justification.
 - Download sources are pinned to official ones: Adoptium, services.gradle.org, dl.google.com; mirrors only replace hosts, checksum rules unchanged.
 - andx's own releases: from Phase 1, static musl binaries ship on GitHub Releases with an install.sh that enforces sha256 verification (checksums published separately from binaries); GPG/cosign signing is added by the Phase 3 release pipeline.
+- Online compatibility metadata (Strategy A, delivered 2026-12-04) may declare only version constraints, verification dates, and audit sources — never download locations, commands, or template defaults. It therefore cannot redirect toolchain downloads or change `andx init` output. Clients cap document size, strictly validate schema/versions/field ranges, and atomically replace the cache only after validation. Fetch or parse failures fall back to the old cache and built-in baseline. Online data cannot override known built-in rows, so remote content cannot silently change existing decisions made by a released binary.
 
 ## 9. Logging & Privacy
 

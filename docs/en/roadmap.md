@@ -44,7 +44,7 @@ Second review round (2026-12-02), additional conclusions:
 13. **Project-name normalization**: init lowercases the name and maps `-`→`_` before deriving the app_id; still-illegal names (e.g. leading digit) get an error plus a suggested valid name (see project-format.md §2).
 14. **Maven mirrors**: a mirror must cover google / mavenCentral / gradlePluginPortal together; andx validates this at configuration time and warns on incomplete coverage (see networking.md §7).
 15. **Download resume**: the Phase 1 Downloader supports HTTP Range resume (required for 1 GB+ emulator images; see networking.md §3).
-16. **Compatibility matrix**: AGP↔Gradle↔JDK compatibility data is hardcoded in Phase 1 with a snapshot-date note; online metadata is re-evaluated in Phase 2.
+16. **Compatibility matrix**: AGP↔Gradle↔JDK compatibility data is hardcoded in Phase 1 with a snapshot-date note; online metadata is re-evaluated in Phase 2. (Phase 2 outcome: Strategy A adopted and delivered — see §4 and toolchain.md §1.1)
 17. **Disk thresholds**: warn below 5 GB free for the base toolchain; below 10 GB when emulator system images are involved (see cache.md §8).
 18. **Containerized e2e**: Phase 1 step 13 adds a Docker clean-environment e2e (install→init→build→run; degrades to build-only without KVM).
 
@@ -480,7 +480,7 @@ Status check (2026-12-03) so nothing gets rebuilt twice:
 - ✅ wrapper dists pre-seeding (`andx init`/`--sync` place the verified distribution in the wrapper's home; offline `./gradlew` verified)
 - ✅ **`./gradlew` could not locate the SDK** (found during 2026-12-04 verification, fixed the same day): `andx init` writes no `local.properties`, and `andx build` only works because it injects `ANDROID_HOME`. Running `./gradlew assembleDebug` outside andx therefore fails with `SDK location not found` — still short of "the project builds after deleting andx". Proposal: once `andx build`/`--sync` has resolved the SDK, write `sdk.dir` into `local.properties` (preserving other keys); write it at init only when the SDK already exists, so creating a project never triggers a download for this.
 - ✅ `--json` structured output (payloads for `info`/`doctor`/`build`/`jdk list`/`sdk list`/`emulator list`; structured errors everywhere; stdout guaranteed to hold one document)
-- ⬜ online compatibility-matrix metadata (replacing the Phase 1 hardcoding, review conclusion 16)
+- ✅ online compatibility-matrix supplements (**Strategy A, delivered 2026-12-04**): the verified built-in baseline is retained; known combinations require no network, and only explicitly declared AGP/Gradle versions outside built-in coverage trigger a lookup of one fixed URL. Failures degrade through a valid cache → the fixed URL (10 s, single attempt) → a stale cache → the built-in baseline, and a failed refresh backs off for an hour. Remote data neither overrides known rows nor changes template defaults. Two defects were fixed along the way: an unknown AGP used to skip the independent Gradle/JDK ceiling, and string-prefix matching let `9.50.0` match `9.5`. `doctor` now also reports an unparseable `andx.toml` as a failing check (it used to treat the directory as "not a project", which hid the problem). `andx build`/`run` and `doctor` share the check, and `doctor --json` exposes `source`/`snapshot`/`stale`. See toolchain.md §1.1 (the Phase 2 outcome of review conclusion 16)
 - ⬜ real corporate-proxy verification (currently only a local mock server)
 
 ## 5. Phase 3 — Reproducibility & Dependency UX

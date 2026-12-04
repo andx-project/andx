@@ -51,6 +51,8 @@ struct Report<'a> {
     checks: Vec<Check>,
     /// Tags of the checks that make the report fail.
     problems: Vec<&'static str>,
+    /// Which compatibility rules were used, and what they could not verify.
+    compat: Option<serde_json::Value>,
 }
 
 impl<'a> Report<'a> {
@@ -59,6 +61,7 @@ impl<'a> Report<'a> {
             ui,
             checks: Vec::new(),
             problems: Vec::new(),
+            compat: None,
         }
     }
 
@@ -113,6 +116,7 @@ impl<'a> Report<'a> {
             "passed": passed,
             "problems": self.problems,
             "checks": checks,
+            "compatibility": self.compat,
         })
     }
 }
@@ -120,10 +124,26 @@ impl<'a> Report<'a> {
 /// Executes `andx doctor`.
 pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
     let home = AndxHome::resolve()?;
-    let manifest = load_manifest();
+    // A present-but-unusable manifest is reported as a failing check: silently
+    // pretending the directory is not a project would hide the real problem.
+    let (manifest, manifest_error) = match load_manifest() {
+        Ok(manifest) => (manifest, None),
+        Err(err) => (None, Some(err)),
+    };
+    let options = opts.toolchain_options(&home)?;
     let mut report = Report::new(ui);
 
     ui.info("andx environment");
+
+    if let Some(err) = &manifest_error {
+        report.problem("andx.toml", "andx.toml", err.summary().to_string());
+        if let Some(why) = err.why_text() {
+            ui.info(format!("  {why}"));
+        }
+        if let Some(hint) = err.hint_text() {
+            ui.info(format!("  {hint}"));
+        }
+    }
 
     // OS
     report.ok(
@@ -287,21 +307,54 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
             }
         }
 
-        if config::compat::check_combination(
-            &manifest.agp.version,
-            &manifest.gradle.version,
-            &manifest.jdk.version,
-            manifest.android.compile_sdk(),
-        )
-        .is_ok()
-        {
-            report.ok("compatibility", "AGP/Gradle/JDK/compileSdk consistent");
-        } else {
-            report.problem(
-                "compatibility",
-                "compatibility",
-                "mismatch (see andx build)",
-            );
+        // The built-in rules answer for known versions without a request; online
+        // metadata is consulted only for a version this release cannot judge.
+        match toolchain::verify_compatibility(manifest, &home, &options) {
+            Ok(compatibility) => {
+                let origin = format!("{}: {}", compatibility.source, compatibility.snapshot);
+                if compatibility.unknown.is_empty() {
+                    report.ok(
+                        "compatibility",
+                        format!("AGP/Gradle/JDK/compileSdk consistent ({origin})"),
+                    );
+                } else {
+                    report.warn(
+                        "compatibility",
+                        format!(
+                            "not pre-validated: {} ({origin})",
+                            compatibility.unknown.join(", ")
+                        ),
+                    );
+                    ui.info(format!("  {}", toolchain::Compatibility::GAP_EXPLANATION));
+                }
+                if compatibility.stale {
+                    report.warn("compat data", "cached copy is past its refresh interval");
+                }
+                report.compat = Some(json!({
+                    "source": compatibility.source,
+                    "snapshot": compatibility.snapshot,
+                    "stale": compatibility.stale,
+                    "unknown": compatibility.unknown,
+                    "verified": compatibility.unknown.is_empty(),
+                }));
+            }
+            Err(err) => {
+                // A violation is one failing check, not a reason to stop
+                // reporting the rest of the environment.
+                report.problem("compatibility", "compatibility", err.summary().to_string());
+                if let Some(why) = err.why_text() {
+                    ui.info(format!("  {why}"));
+                }
+                if let Some(hint) = err.hint_text() {
+                    ui.info(format!("  {hint}"));
+                }
+                report.compat = Some(json!({
+                    // A rejection may come from either source (the error's `why`
+                    // names it), so no source is claimed here.
+                    "verified": false,
+                    "violation": err.summary(),
+                }));
+            }
         }
     }
 
@@ -345,12 +398,18 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
 }
 
 /// Loads the project manifest when the current directory is a project.
-fn load_manifest() -> Option<AndxManifest> {
-    let path = std::env::current_dir().ok()?.join(config::MANIFEST_FILE);
+///
+/// `Ok(None)` means "not a project"; `Err` means the manifest exists but cannot
+/// be used, which doctor reports instead of ignoring.
+fn load_manifest() -> Result<Option<AndxManifest>> {
+    let Some(directory) = std::env::current_dir().ok() else {
+        return Ok(None);
+    };
+    let path = directory.join(config::MANIFEST_FILE);
     if !path.is_file() {
-        return None;
+        return Ok(None);
     }
-    config::load(&path).ok()
+    config::load(&path).map(Some)
 }
 
 /// Re-exported for the run/emulator commands' pre-flight checks.

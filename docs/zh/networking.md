@@ -100,6 +100,17 @@ maven = "https://mirror.example.com/maven/google"
 | cmdline-tools | `dl.google.com/android/repository/commandlinetools-linux_latest.zip` | `repository2-3.xml` 中对应构建的 checksum |
 | SDK 组件 | sdkmanager 内部处理（`--sdk_root` 安装） | sdkmanager 自带校验，andx 信任其行为 |
 | 元数据文件 | 各仓库 XML/JSON | 缓存按天 TTL，HTTP 层校验 |
+| 兼容矩阵 `compat-v1.json` | andx 项目控制的唯一固定 HTTPS URL | schema/字段校验 + 原子缓存；内置基线兜底 |
+
+### 8.1 兼容矩阵元数据（策略 A，2026-12-04 交付）
+
+- 只有显式声明的 AGP 或 Gradle 超出内置覆盖范围时才读取或刷新这份元数据；默认项目和已知组合不增加网络请求。
+- 只请求一个固定 URL（本仓库发布的 `compat/compat-v1.json`），复用统一 `Downloader` 的代理、企业 CA 与 `--offline` 语义；不增加镜像、官方源回退或其他候选地址。
+- 与大型工具链归档不同，元数据请求有独立的 10s 超时、单次尝试、256 KiB 大小上限，并单独做 schema/字段校验。刷新失败不是构建错误，按 toolchain.md §1.1 的顺序退到最后有效缓存和内置基线。
+- 失败后 1 小时内不再重试（`cache/metadata/compat-v1.attempt` 标记），避免离线但未加 `--offline` 的机器每次构建都白等超时。
+- `--offline` 不请求网络，但允许读取未过期或过期的有效缓存；TTL 只控制刷新尝试，不使缓存失效。
+- 元数据由 andx 仓库的 GitHub Action 辅助生成，经维护者审核与真实构建验证后发布；客户端不直接聚合多个上游元数据源。
+- 测试覆盖不可达、HTTP 错误、超时、截断 JSON、未知 schema、非法版本、重复行、超大文档、离线过期缓存、失败退避，以及 `cache clean` 后无缓存；每种情况都回退到内置基线且不会破坏旧缓存。
 
 ## 9. TLS 与证书
 

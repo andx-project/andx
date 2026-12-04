@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use crate::android_sdk::{self, Package, SdkInstallation, SdkRoot};
 use crate::cache::AndxHome;
 use crate::config::compat;
+use crate::config::compat_online;
 use crate::config::model::AndxManifest;
 use crate::error::{Error, Result};
 use crate::jdk::{self, DetectionContext, JdkInstallation};
@@ -327,6 +328,81 @@ pub fn resolve(
         home,
         jdk,
         sdk,
+    })
+}
+
+/// What the compatibility check could verify for a project.
+#[derive(Debug, Clone)]
+pub struct Compatibility {
+    /// `builtin`, `cache` or `network`: where the rules came from.
+    pub source: &'static str,
+    /// Generation date of the data in effect.
+    pub snapshot: String,
+    /// True when a cached document was used past its refresh interval.
+    pub stale: bool,
+    /// Versions andx could not pre-validate; empty when fully covered.
+    pub unknown: Vec<String>,
+}
+
+impl Compatibility {
+    /// One clause explaining a gap, shown after [`Compatibility::gap`].
+    pub const GAP_EXPLANATION: &'static str =
+        "newer than this andx release; Gradle and AGP decide (docs/toolchain.md §1.1)";
+
+    /// The versions andx could not pre-validate, as a warning sentence.
+    pub fn gap(&self) -> Option<String> {
+        (!self.unknown.is_empty())
+            .then(|| format!("andx cannot pre-validate {}", self.unknown.join(", ")))
+    }
+}
+
+/// Validates AGP ↔ Gradle ↔ JDK ↔ compileSdk for a project.
+///
+/// Built-in rules run first and decide alone whenever they cover the declared
+/// versions. Online metadata is consulted only for a version this release has
+/// never seen, and only to *add* rules (`docs/toolchain.md` §1.1). A version
+/// that remains unknown is a warning, never a failure: the official tools are
+/// the authority for combinations andx cannot know yet.
+///
+/// Rendering is the caller's job, so `build` and `doctor` can say the same thing
+/// in the form their output already uses.
+pub fn verify_compatibility(
+    manifest: &AndxManifest,
+    home: &AndxHome,
+    options: &Options,
+) -> Result<Compatibility> {
+    let agp = manifest.agp.version.as_str();
+    let gradle = manifest.gradle.version.as_str();
+    let jdk = manifest.jdk.version.as_str();
+    let compile_sdk = manifest.android.compile_sdk();
+
+    // A known violation must be reported without touching the network.
+    let baseline = compat::check_with(agp, gradle, jdk, compile_sdk, None)?;
+    if baseline.is_complete() {
+        return Ok(Compatibility {
+            source: "builtin",
+            snapshot: compat::SNAPSHOT_DATE.to_string(),
+            stale: false,
+            unknown: Vec::new(),
+        });
+    }
+
+    let resolution = match options.downloader(home) {
+        Ok(downloader) => {
+            compat_online::resolve(home, true, &downloader, &compat_online::Options::default())
+        }
+        // An unbuildable HTTP client only costs the supplement, not the check.
+        Err(_) => compat_online::Resolution::builtin(),
+    };
+
+    let supplement = resolution.supplement();
+    let check = compat::check_with(agp, gradle, jdk, compile_sdk, supplement.as_ref())?;
+
+    Ok(Compatibility {
+        source: resolution.source.as_str(),
+        snapshot: resolution.snapshot(),
+        stale: resolution.stale,
+        unknown: check.unknown.iter().map(ToString::to_string).collect(),
     })
 }
 

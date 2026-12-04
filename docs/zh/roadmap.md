@@ -44,7 +44,7 @@ Phase 3  可复现性、lockfile、依赖 UX
 13. **项目名规范化**：init 时小写化、`-`→`_` 后派生 app_id；仍非法（如数字开头）报错并给出合法建议名（见 project-format.md §2）。
 14. **maven 镜像**：必须同时覆盖 google / mavenCentral / gradlePluginPortal，配置时校验并对不覆盖者给出警告（见 networking.md §7）。
 15. **断点续传**：Phase 1 Downloader 支持 HTTP Range 续传（emulator 镜像 1GB+ 场景必需，见 networking.md §3）。
-16. **兼容矩阵**：AGP↔Gradle↔JDK 兼容数据 Phase 1 硬编码于代码并注明快照日期；在线元数据 Phase 2 再评估。
+16. **兼容矩阵**：AGP↔Gradle↔JDK 兼容数据 Phase 1 硬编码于代码并注明快照日期；在线元数据 Phase 2 再评估。（Phase 2 结论：采用策略 A 并已交付，见 §4 与 toolchain.md §1.1）
 17. **磁盘阈值**：基础工具链剩余 < 5GB 警告；涉及 emulator 系统镜像时 < 10GB 警告（见 cache.md §8）。
 18. **容器化 e2e**：Phase 1 步骤 13 增加 Docker 干净环境 e2e（install→init→build→run；无 KVM 环境降级为仅 build）。
 
@@ -481,7 +481,7 @@ andx run           # 安装并启动
 - ✅ wrapper dists 预置（`andx init`/`--sync` 把已校验分发放进 wrapper 的 home；离线 `./gradlew` 实测通过）
 - ✅ **`./gradlew` 缺少 SDK 定位**（2026-12-04 验收发现，同日修复）：`andx init` 不写 `local.properties`，`andx build` 靠注入 `ANDROID_HOME` 才能定位 SDK。因此脱离 andx 直接跑 `./gradlew assembleDebug` 会报 `SDK location not found`——与"删除 andx 仍可独立构建"的承诺仍有差距。建议在 `andx build`/`--sync` 解析出 SDK 后写入 `local.properties` 的 `sdk.dir`（保留用户其它键），init 时若 SDK 已存在也写，避免为了写文件而触发下载。
 - ✅ `--json` 结构化输出（`info`/`doctor`/`build`/`jdk list`/`sdk list`/`emulator list` 有载荷；所有命令都有结构化错误；stdout 保证单文档）
-- ⬜ 兼容矩阵在线元数据（替代 Phase 1 硬编码，评审结论 16）
+- ✅ 兼容矩阵在线补充元数据（**策略 A，2026-12-04 交付**）：保留内置已验证基线；已知组合零网络，只有超出内置覆盖范围的显式 AGP/Gradle 版本才按需查询固定 URL；失败按「有效缓存 → 固定 URL（10s、单次）→ 过期缓存 → 内置基线」降级，失败后 1 小时内退避。远程数据不覆盖已知行、不改变模板默认版本。同时修掉两处缺陷：未知 AGP 曾跳过 Gradle/JDK 独立约束；字符串前缀匹配曾让 `9.50.0` 命中 `9.5`。`doctor` 现在也会把无法解析的 `andx.toml` 报为失败项（此前当成“不是项目”略过，问题因此隐形）。`andx build`/`run` 与 `doctor` 共用同一校验，`doctor --json` 暴露 `source`/`snapshot`/`stale`。详见 toolchain.md §1.1（评审结论 16 的 Phase 2 复核结果）
 - ⬜ 真实企业代理环境验证（当前只有本地 mock server 覆盖）
 
 ## 5. Phase 3 — 可复现性与依赖 UX

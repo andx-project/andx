@@ -387,6 +387,52 @@ impl Downloader {
         Ok(body)
     }
 
+    /// Fetches small, optional metadata in one bounded attempt.
+    ///
+    /// Deliberately unlike [`Downloader::fetch_text`]: every caller of this
+    /// method has a fallback (a cached copy or data compiled into the binary),
+    /// so retries and an unbounded read would only delay the command
+    /// (`docs/toolchain.md` §1.1).
+    pub fn fetch_metadata(&self, url: &str, timeout: Duration, max_bytes: usize) -> Result<String> {
+        if !self.allow_insecure && !url.starts_with("https://") {
+            return Err(insecure_error(url));
+        }
+
+        let response = self
+            .client
+            .get(url)
+            .timeout(timeout)
+            .send()
+            .and_then(|response| response.error_for_status())
+            .map_err(|err| {
+                Error::network(format!("failed to fetch {url}"))
+                    .why(err.to_string())
+                    .caused_by(err)
+            })?;
+
+        // `take` bounds the read even when the server sends no Content-Length.
+        let mut body = Vec::new();
+        response
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut body)
+            .map_err(|err| {
+                Error::network(format!("failed to read metadata from {url}"))
+                    .why(err.to_string())
+                    .caused_by(err)
+            })?;
+
+        if body.len() > max_bytes {
+            return Err(Error::network(format!(
+                "metadata from {url} exceeds the {max_bytes}-byte limit"
+            ))
+            .why("andx only trusts a bounded compatibility document"));
+        }
+
+        String::from_utf8(body).map_err(|err| {
+            Error::network(format!("metadata from {url} is not UTF-8")).caused_by(err)
+        })
+    }
+
     fn validate_request(&self, request: &DownloadRequest) -> Result<()> {
         if !self.allow_insecure && !request.url.starts_with("https://") {
             return Err(insecure_error(&request.url));

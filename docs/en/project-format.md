@@ -54,8 +54,8 @@ key_password_env = "ANDX_KEY_PASSWORD"
 
 ### Field Rules
 
-- **`[gradle] version` / `[agp] version` / `[kotlin] version` may all be omitted**: andx then uses the built-in compatible combination (see the matrix in toolchain.md); explicit versions are only allowed within the compatibility matrix.
-- When set explicitly, andx validates compatibility (AGP ↔ Gradle ↔ JDK ↔ compileSdk) and gives actionable fix suggestions on mismatch.
+- **`[gradle] version` / `[agp] version` / `[kotlin] version` may all be omitted**: andx then uses the built-in compatible combination (see the matrix in toolchain.md); online metadata never upgrades these defaults automatically.
+- When set explicitly, andx validates compatibility (AGP ↔ Gradle ↔ JDK ↔ compileSdk) and gives actionable fix suggestions on mismatch. Versions outside built-in coverage use Strategy A's on-demand online supplements; if lookup fails or a version remains unknown, andx only warns and lets the official tools decide rather than rejecting solely because the matrix has no row.
 - **Only `maven` is allowed in project-level `[mirror]`**: it is written into the generated settings.gradle.kts and stays reproducible with the project; `jdk`/`gradle` mirrors affect toolchain acquisition (environment behavior) and are global-config only. Any other key at project level is a `ConfigError`.
 - When `compile_sdk` changes, andx auto-installs the matching platform package before `andx build`.
 - **`andx_version` is maintained by andx automatically**: it records the andx version that generated or last `init --sync`ed the project. When an andx upgrade changes template constants, this field detects template drift and prompts a sync for older projects; if absent, the oldest supported version is assumed and a sync prompt is issued. `init --sync` rewrites only that one line in place instead of re-serializing, so comments and formatting survive.

@@ -29,7 +29,7 @@ ${ANDX_HOME:-~/.andx}/
 ├── downloads/                       # 下载归档（可删）
 │   └── <sha256(url)[:12]>.part      #   .part 表示未完成/未校验
 ├── cache/                           # 非工具缓存（可删）
-│   ├── metadata/                    #   repository2-3.xml、catalog JSON 等
+│   ├── metadata/                    #   repository XML、catalog JSON、compat-v1.json 等
 │   └── dlcache/                     #   已校验归档的最终位置
 ├── state/                           # 用户状态（不要随意删）
 │   ├── licenses-accepted.json       #   已接受的 SDK license 记录
@@ -99,6 +99,7 @@ ${ANDX_HOME:-~/.andx}/
 ## 8. 磁盘用量与清理
 
 - `andx cache clean`（v0.2.0 已交付）：清空 `downloads/`、`cache/metadata`、`cache/dlcache` 与 `tmp/`（保留 `tmp/locks`）的**全部内容**，保留 `toolchains/` 与 `state/`，并报告释放的字节数。实现会保留目录骨架，因此清理后布局仍然完整。
+  - 策略 A 的兼容矩阵在线缓存位于 `cache/metadata`，可随清理删除。最后一份有效缓存允许过期使用，新文档只有完整校验后才原子替换它；缓存缺失或损坏时始终回退到二进制内置矩阵，不影响默认项目的正确性。同目录的 `compat-v1.attempt` 只是上次刷新失败的标记（用于 1 小时退避），删除后最多让下一次构建多尝试一次。
   - 并发保护：清理前检查 `tmp/locks/*.lock`，若有其他 andx 进程持有锁则直接拒绝（退出码 1），避免删掉别人正在写的 `.part` 或正在解压的 staging。
   - 不做保留期策略：默认清空所有可重建数据，行为可预测。
   - 顺带删除旧版本遗留的 `$ANDX_HOME/gradle`（Gradle 曾经的 home）：它已不再使用，但只有在它不等于当前生效的 Gradle home 时才删（见 §7）。
