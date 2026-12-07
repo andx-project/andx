@@ -562,3 +562,125 @@ fn the_proxy_is_selected_in_a_fixed_order() {
 
     assert_eq!(ProxyConfig::default().selected(), None);
 }
+
+fn java_proxy_of(config: ProxyConfig) -> JavaProxy {
+    config.for_java().expect("a proxy is configured")
+}
+
+fn pair<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(candidate, _)| candidate == key)
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn a_proxy_becomes_the_system_properties_java_tools_read() {
+    let config = ProxyConfig {
+        https: Some("http://proxy.corp:3128".into()),
+        no_proxy: Some("localhost,.corp.example,192.168.0.0/16,example.org:8080".into()),
+        ..ProxyConfig::default()
+    };
+    let proxy = java_proxy_of(config);
+
+    for prefix in ["http", "https"] {
+        assert_eq!(
+            pair(&proxy.visible, &format!("{prefix}.proxyHost")),
+            Some("proxy.corp")
+        );
+        assert_eq!(
+            pair(&proxy.visible, &format!("{prefix}.proxyPort")),
+            Some("3128")
+        );
+        // `|` separated, the leading dot wildcarded, the port and the CIDR dropped:
+        // Java has no notion of either.
+        assert_eq!(
+            pair(&proxy.visible, &format!("{prefix}.nonProxyHosts")),
+            Some("localhost|*.corp.example|example.org")
+        );
+    }
+    assert!(proxy.secret.is_empty(), "no credentials in this URL");
+}
+
+#[test]
+fn proxy_credentials_never_reach_the_command_line() {
+    let config = ProxyConfig {
+        https: Some("http://user:s3cret@proxy.corp:3128".into()),
+        ..ProxyConfig::default()
+    };
+    let proxy = java_proxy_of(config);
+
+    assert_eq!(pair(&proxy.visible, "https.proxyHost"), Some("proxy.corp"));
+    assert_eq!(pair(&proxy.secret, "https.proxyUser"), Some("user"));
+    assert_eq!(pair(&proxy.secret, "https.proxyPassword"), Some("s3cret"));
+    assert!(
+        !proxy
+            .visible
+            .iter()
+            .any(|(_, value)| value.contains("s3cret")),
+        "the password must not be in the visible half"
+    );
+}
+
+#[test]
+fn a_socks_proxy_maps_to_the_socks_properties() {
+    let config = ProxyConfig {
+        all: Some("socks5://127.0.0.1:1080".into()),
+        ..ProxyConfig::default()
+    };
+    let proxy = java_proxy_of(config);
+
+    assert_eq!(pair(&proxy.visible, "socksProxyHost"), Some("127.0.0.1"));
+    assert_eq!(pair(&proxy.visible, "socksProxyPort"), Some("1080"));
+    assert_eq!(pair(&proxy.visible, "https.proxyHost"), None);
+}
+
+#[test]
+fn no_proxy_needs_a_proxy_to_export() {
+    let config = ProxyConfig {
+        https: Some("http://proxy.corp:3128".into()),
+        no_proxy: Some("localhost".into()),
+        ..ProxyConfig::default()
+    };
+    let pairs = config.env_pairs();
+    assert_eq!(pair(&pairs, "HTTPS_PROXY"), Some("http://proxy.corp:3128"));
+    assert_eq!(pair(&pairs, "NO_PROXY"), Some("localhost"));
+
+    // Without a proxy the variable does nothing, so exporting it would mislead.
+    let direct = ProxyConfig {
+        no_proxy: Some("localhost".into()),
+        ..ProxyConfig::default()
+    };
+    assert!(direct.env_pairs().is_empty());
+    assert!(direct.for_java().is_none());
+}
+
+#[test]
+fn a_socks_proxy_exports_all_proxy_rather_than_https_proxy() {
+    let config = ProxyConfig {
+        all: Some("socks5://127.0.0.1:1080".into()),
+        ..ProxyConfig::default()
+    };
+    let pairs = config.env_pairs();
+    assert_eq!(pair(&pairs, "ALL_PROXY"), Some("socks5://127.0.0.1:1080"));
+    assert_eq!(pair(&pairs, "HTTPS_PROXY"), None);
+}
+
+#[test]
+fn credentials_are_redacted_from_anything_a_human_reads() {
+    assert_eq!(
+        redact_credentials("http://user:s3cret@proxy.corp:3128"),
+        "http://proxy.corp:3128"
+    );
+    assert_eq!(
+        redact_credentials("http://proxy.corp:3128"),
+        "http://proxy.corp:3128",
+        "a URL without credentials is left alone"
+    );
+    assert_eq!(
+        redact_credentials("http://user@proxy.corp"),
+        "http://proxy.corp",
+        "a bare username is a credential too"
+    );
+    assert_eq!(redact_credentials("not a url"), "not a url");
+}

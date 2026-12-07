@@ -191,6 +191,8 @@ andx run   →  [确保 + build] → adb install → am start
 
 环境注入：`JAVA_HOME=<jdk>`、`ANDROID_HOME=<sdk>`、`ANDROID_SDK_ROOT=<sdk>`（两者都设，兼容旧工具）、`GRADLE_USER_HOME=<环境变量 | [gradle] user_home | ~/.gradle>`（与 `./gradlew` 共用，见 cache.md §7）。
 
+代理（networking.md §4.1）：生效的代理会以 **`-Dhttps.proxyHost`/`-Dhttps.proxyPort`/`-D…nonProxyHosts`** 传给 Gradle（Java 只认系统属性，不读 `HTTP(S)_PROXY`；实测确认导出环境变量对依赖解析无效），带凭据的 `proxyUser`/`proxyPassword` 走 `GRADLE_OPTS` 以免进入 argv；同时 `HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` 会导出给子进程，让 `android sdk` 一类工具也走同一条代理。`andx init` 的 `gradle wrapper` 使用同一套注入。
+
 ## 6. AGP / Kotlin 版本如何与 andx.toml 关联
 
 - `[agp] version`、`[kotlin] version` 写入生成的 version catalog（`gradle/libs.versions.toml`）。

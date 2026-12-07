@@ -254,8 +254,10 @@ pub fn describe_proxy(report: &ProxyReport) -> String {
     let Some((scheme, url, origin)) = &report.selected else {
         return "none (direct)".to_string();
     };
+    // Never echo a password into the terminal.
+    let shown = crate::net::redact_credentials(url);
     format!(
-        "{url} ({}; {})",
+        "{shown} ({}; {})",
         scheme.field(),
         describe_origin(*origin, scheme.env_var(), scheme.field())
     )
@@ -267,7 +269,7 @@ pub fn proxy_document(report: &ProxyReport) -> serde_json::Value {
         return serde_json::Value::Null;
     };
     serde_json::json!({
-        "url": url,
+        "url": crate::net::redact_credentials(url),
         "scheme": scheme.field(),
         "origin": match origin {
             ProxyOrigin::Environment => "environment",

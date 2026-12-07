@@ -1001,3 +1001,21 @@ fn doctor_json_exposes_the_proxy() {
     );
     assert_eq!(doc["data"]["proxy"]["scheme"], serde_json::json!("https"));
 }
+
+#[test]
+fn info_never_prints_a_proxy_password() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run_with_env(
+        sandbox.root(),
+        &["info"],
+        &[("HTTPS_PROXY", "http://user:s3cret@proxy.example:8080")],
+    );
+
+    let text = stdout(&output);
+    assert!(
+        text.contains("http://proxy.example:8080"),
+        "the host must still be visible:\n{text}"
+    );
+    assert!(!text.contains("s3cret"), "the password leaked:\n{text}");
+    assert!(!text.contains("user@"), "the username leaked:\n{text}");
+}

@@ -376,12 +376,11 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
         report.info("proxy", "none (direct)");
     } else {
         report.ok("proxy", describe_proxy(&proxy));
-        if proxy.config_only() {
-            ui.info(
-                "  Gradle and sdkmanager do not read [proxy]: export HTTPS_PROXY, or set \
-                 systemProp.https.proxyHost in ~/.gradle/gradle.properties",
-            );
-        }
+        ui.debug(
+            "Gradle receives the proxy as -D properties, and children that read the \
+             environment get HTTPS_PROXY; a manually run ./gradlew needs \
+             gradle.properties instead",
+        );
     }
     report.proxy = Some(proxy_document(&proxy));
 

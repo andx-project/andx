@@ -169,10 +169,15 @@ fn install(ui: &Ui, opts: &GlobalOptions, api: &str) -> Result<()> {
     ));
 
     let java = sdk_jdk(&home)?;
-    let installed =
-        android_sdk::install_packages(&sdk, &java, &home.state(), &packages, true, &|message| {
-            ui.debug(message)
-        })?;
+    let installed = android_sdk::install_packages(
+        &sdk,
+        &java,
+        &home.state(),
+        &packages,
+        &options.proxy,
+        true,
+        &|message| ui.debug(message),
+    )?;
 
     if installed.is_empty() {
         ui.success(format!("API {level} is already installed"));
@@ -297,7 +302,9 @@ fn update(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
     };
 
     let java = sdk_jdk(&home)?;
-    for (key, value) in sdk.root.env_pairs(&java, &home.state()) {
+    let mut env = sdk.root.env_pairs(&java, &home.state());
+    env.extend(options.proxy.env_pairs());
+    for (key, value) in env {
         spec = spec.env(key, value);
     }
 

@@ -54,24 +54,30 @@ Behavior:
 - **Selection rule**: a fixed order `HTTPS_PROXY` → `HTTP_PROXY` → `ALL_PROXY`, first non-empty value wins, **independent of the target URL's scheme**. andx only downloads over https, and plenty of environments still export just `HTTP_PROXY`; matching strictly by scheme would cut those users off. `andx info` and `andx doctor` print the result of this exact rule (with its source), so the report cannot drift from the behaviour.
 - Global config can override field by field: `[proxy] http` / `https` / `socks5` / `no_proxy` / `ca_cert`. Unset fields keep the environment value. `ca_cert` adds a trusted root and applies to direct and proxied traffic alike.
 
-### 4.1 The proxy only covers andx itself
+### 4.1 Which child processes get the proxy
 
-`[proxy]` and the `*_PROXY` variables only affect andx's own HTTP client (JDK, Gradle distributions, cmdline-tools, SDK and compatibility metadata). Child processes inherit **environment variables** only; andx never exports `[proxy]` as one:
+andx does not only use the proxy itself; it hands it to its children. Java tools (Gradle, `sdkmanager`) **ignore** `HTTP(S)_PROXY` entirely (measured: dependency resolution still went direct with the variables exported) and only read JVM system properties, so the two paths are handled separately:
 
-| Who downloads | Reads `*_PROXY` | Reads `[proxy]` |
-|---|---|---|
-| andx itself | ✅ | ✅ |
-| `android sdk` (cmdline-tools 23+) | ✅ (the binary reads those three variables) | ❌ |
-| Gradle (AGP / Compose dependencies) | ❌ (Java only honours system properties) | ❌ |
-| Legacy `sdkmanager` (Java) | ❌ | ❌ |
+| Who downloads | How it gets the proxy |
+|---|---|
+| andx itself | `[proxy]` / `*_PROXY` |
+| Gradle (AGP / Compose dependencies) | andx injects `-Dhttps.proxyHost` / `-Dhttps.proxyPort` / `-D…nonProxyHosts` |
+| `android sdk` (cmdline-tools 23+) | andx exports `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` to the child |
+| Legacy `sdkmanager` (Java) | ❌ reads neither, and cannot be injected (known limitation) |
+| A `./gradlew` you run yourself | ❌ bypasses andx; configure `gradle.properties` |
 
-So with **`[proxy]` only**, `andx init` and toolchain downloads work while `andx build` fetches dependencies directly and fails. `andx doctor` warns when it sees a `[proxy]`-only setup with no proxy environment variable. The fix:
+Details:
+
+- `no_proxy` is converted to Java's `nonProxyHosts` format: `|`-separated, with a leading dot turned into a `*.` wildcard (`.corp.example` → `*.corp.example`); **port suffixes are stripped and CIDR entries dropped**, because Java supports neither.
+- Credentials in the proxy URL (`http://user:pass@host:port`) travel as `proxyUser`/`proxyPassword` through `GRADLE_OPTS` rather than the command line, so a password never shows in `ps` or in the `command:` line printed on failure.
+- SOCKS5 is **best-effort** for Gradle: Java has a single `socksProxyHost`, and whether Gradle's HTTP client honours it depends on the client.
+- Only when you run `./gradlew` yourself do you need:
 
 ```properties
-# ~/.gradle/gradle.properties — shared by andx build and ./gradlew (cache.md §7)
+# ~/.gradle/gradle.properties
 systemProp.https.proxyHost=proxy.corp.example
 systemProp.https.proxyPort=8080
-systemProp.https.nonProxyHosts=localhost|127.0.0.1
+systemProp.https.nonProxyHosts=localhost|*.corp.example
 systemProp.http.proxyHost=proxy.corp.example
 systemProp.http.proxyPort=8080
 ```

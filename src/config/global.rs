@@ -133,28 +133,17 @@ pub struct ProxyReport {
     pub selected: Option<(ProxyScheme, String, ProxyOrigin)>,
     pub no_proxy: Option<(String, ProxyOrigin)>,
     pub ca_cert: Option<(PathBuf, ProxyOrigin)>,
-    /// True when any `*_PROXY` variable was set.
-    pub from_environment: bool,
 }
 
 impl ProxyReport {
     pub fn is_empty(&self) -> bool {
         self.selected.is_none()
     }
-
-    /// True when the proxy comes from `[proxy]` alone.
-    ///
-    /// Gradle and `sdkmanager` read neither the config nor the environment
-    /// (`docs/networking.md` §4), so this is the shape that surprises people.
-    pub fn config_only(&self) -> bool {
-        matches!(self.selected, Some((_, _, ProxyOrigin::Config))) && !self.from_environment
-    }
 }
 
 /// Pure form of [`GlobalConfig::proxy_report`], so it can be tested without
 /// mutating the process environment.
 pub fn proxy_report_from(section: &ProxySection, env: ProxyConfig) -> ProxyReport {
-    let from_environment = !env.is_empty();
     let config = section.over(env);
 
     let origin = |from_config: bool| {
@@ -184,7 +173,6 @@ pub fn proxy_report_from(section: &ProxySection, env: ProxyConfig) -> ProxyRepor
             .ca_cert
             .clone()
             .map(|value| (value, origin(section.ca_cert.is_some()))),
-        from_environment,
         config,
     }
 }
@@ -454,27 +442,6 @@ user_home = "/var/cache/gradle"
             Some(("localhost", ProxyOrigin::Environment))
         );
         assert_eq!(report.config.http.as_deref(), Some("http://env:3128"));
-        assert!(report.from_environment);
-        assert!(
-            !report.config_only(),
-            "the environment also supplies a proxy"
-        );
-    }
-
-    #[test]
-    fn a_config_only_proxy_is_flagged_because_children_miss_it() {
-        let section = ProxySection {
-            https: Some("http://cfg:8080".into()),
-            ..ProxySection::default()
-        };
-        let report = proxy_report_from(&section, ProxyConfig::default());
-
-        assert!(report.selected.is_some());
-        assert!(!report.from_environment);
-        assert!(
-            report.config_only(),
-            "Gradle and sdkmanager would not see a [proxy]-only setting"
-        );
     }
 
     #[test]
@@ -482,7 +449,6 @@ user_home = "/var/cache/gradle"
         let report = proxy_report_from(&ProxySection::default(), ProxyConfig::default());
         assert!(report.is_empty());
         assert_eq!(report.selected, None);
-        assert!(!report.config_only());
     }
 
     #[test]

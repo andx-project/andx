@@ -123,7 +123,8 @@ fn create(ui: &Ui, opts: &GlobalOptions, name: &str) -> Result<()> {
     let java = jdk_home(&home)?;
     let user_home = home.state();
 
-    if !options(opts, &home)?.may_install() {
+    let options = options(opts, &home)?;
+    if !options.may_install() {
         ui.warn("offline: the system image must already be installed");
     }
 
@@ -140,6 +141,7 @@ fn create(ui: &Ui, opts: &GlobalOptions, name: &str) -> Result<()> {
                 &java,
                 &user_home,
                 std::slice::from_ref(image),
+                &options.proxy,
                 true,
                 &|message| ui.debug(message),
             )

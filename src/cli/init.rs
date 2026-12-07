@@ -186,7 +186,13 @@ fn generate_wrapper(
             options.gradle_user_home()?.display().to_string(),
         ),
     ];
-    gradle::generate_wrapper(&gradle_bin, target, &manifest.gradle.version, &env)?;
+    gradle::generate_wrapper(
+        &gradle_bin,
+        target,
+        &manifest.gradle.version,
+        &env,
+        &options.java_proxy(),
+    )?;
     ui.success("Gradle wrapper generated");
 
     seed_wrapper_cache(ui, &home, manifest, &options);

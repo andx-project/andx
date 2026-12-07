@@ -97,6 +97,7 @@ fn handle_no_device(
     let jdk_home = built.environment.jdk.home.clone();
     let user_home = built.environment.android_user_home.clone();
     let sdk = built.environment.sdk.clone();
+    let proxy = built.environment.proxy.clone();
 
     let existing = emulator::list(&sdk, &jdk_home, &user_home).unwrap_or_default();
     let name = if existing.iter().any(|a| a.name == DEFAULT_AVD) {
@@ -114,6 +115,7 @@ fn handle_no_device(
                     &jdk_home,
                     &user_home,
                     std::slice::from_ref(image),
+                    &proxy,
                     true,
                     &|message| ui.debug(message),
                 )

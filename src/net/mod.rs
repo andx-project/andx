@@ -199,9 +199,201 @@ impl ProxyConfig {
         self.all.as_deref().map(|url| (ProxyScheme::All, url))
     }
 
+    /// The proxy as JVM system properties, or `None` when connecting directly.
+    ///
+    /// Gradle and `sdkmanager` never look at `HTTP(S)_PROXY`; they read
+    /// `System.getProperty("https.proxyHost")` and friends, so the values have to
+    /// be passed as `-D` (`docs/networking.md` §4.1).
+    pub fn for_java(&self) -> Option<JavaProxy> {
+        let (scheme, url) = self.selected()?;
+        let parsed = reqwest::Url::parse(url).ok()?;
+        let host = parsed.host_str()?.to_string();
+        let port = parsed.port().or_else(|| match parsed.scheme() {
+            "http" => Some(80),
+            "https" => Some(443),
+            "socks5" | "socks5h" => Some(1080),
+            _ => None,
+        })?;
+
+        let mut proxy = JavaProxy::default();
+
+        match scheme {
+            // Java has a single SOCKS switch; whether Gradle's HTTP client
+            // honours it is up to the client, so this stays best-effort.
+            ProxyScheme::All => {
+                proxy.visible.push(("socksProxyHost".to_string(), host));
+                proxy
+                    .visible
+                    .push(("socksProxyPort".to_string(), port.to_string()));
+            }
+            // A proxy for https traffic is also the setting for http, and
+            // Gradle reads both independently.
+            ProxyScheme::Https | ProxyScheme::Http => {
+                for prefix in ["http", "https"] {
+                    proxy
+                        .visible
+                        .push((format!("{prefix}.proxyHost"), host.clone()));
+                    proxy
+                        .visible
+                        .push((format!("{prefix}.proxyPort"), port.to_string()));
+                }
+            }
+        }
+
+        // Credentials must never reach argv: they would show up in `ps` and in
+        // the `command:` line andx prints when Gradle fails.
+        let user = parsed.username();
+        if !user.is_empty() {
+            let password = parsed.password().unwrap_or_default();
+            for prefix in ["http", "https"] {
+                proxy
+                    .secret
+                    .push((format!("{prefix}.proxyUser"), user.to_string()));
+                proxy
+                    .secret
+                    .push((format!("{prefix}.proxyPassword"), password.to_string()));
+            }
+        }
+
+        if let Some(hosts) = self.no_proxy.as_deref().and_then(java_non_proxy_hosts) {
+            for prefix in ["http", "https"] {
+                proxy
+                    .visible
+                    .push((format!("{prefix}.nonProxyHosts"), hosts.clone()));
+            }
+        }
+
+        Some(proxy)
+    }
+
+    /// The proxy as the environment variables child tools read.
+    ///
+    /// Gradle ignores them, but `android sdk` and anything else that speaks
+    /// `HTTP(S)_PROXY` picks them up, so a `[proxy]`-only setup still installs
+    /// packages (`docs/networking.md` §4.1).
+    pub fn env_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        if let Some((scheme, url)) = self.selected() {
+            let name = match scheme {
+                // andx only downloads https; an http:// proxy URL is still the
+                // thing to use for https requests, which is what HTTPS_PROXY means.
+                ProxyScheme::Https | ProxyScheme::Http => "HTTPS_PROXY",
+                ProxyScheme::All => "ALL_PROXY",
+            };
+            pairs.push((name.to_string(), url.to_string()));
+        }
+        if let Some(no_proxy) = &self.no_proxy
+            && !no_proxy.trim().is_empty()
+            && !pairs.is_empty()
+        {
+            pairs.push(("NO_PROXY".to_string(), no_proxy.clone()));
+        }
+        pairs
+    }
+
     /// True when no proxy is configured.
     pub fn is_empty(&self) -> bool {
         self.https.is_none() && self.http.is_none() && self.all.is_none()
+    }
+}
+
+/// Proxy settings expressed as the JVM system properties Java tools read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JavaProxy {
+    /// Safe to put on a command line: visible in `ps` and in error messages.
+    pub visible: Vec<(String, String)>,
+    /// Carries a credential; must travel through the environment instead.
+    pub secret: Vec<(String, String)>,
+}
+
+impl JavaProxy {
+    pub fn is_empty(&self) -> bool {
+        self.visible.is_empty() && self.secret.is_empty()
+    }
+}
+
+/// Converts a `NO_PROXY` list to Java's `nonProxyHosts` format.
+///
+/// Java joins patterns with `|`, understands `*` but has no notion of ports or
+/// CIDR ranges, so a port suffix is stripped and CIDR entries are dropped (they
+/// still apply to andx's own downloader).
+fn java_non_proxy_hosts(list: &str) -> Option<String> {
+    let patterns: Vec<String> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| {
+            if entry == "*" {
+                return Some("*".to_string());
+            }
+            if entry.contains('/') {
+                return None; // CIDR: not expressible for the JVM
+            }
+            let host = without_port(entry)?;
+            let domain_and_below = host.starts_with('.');
+            let host = host.trim_start_matches('.');
+            if host.is_empty() {
+                return None;
+            }
+            // A leading dot means "this domain and everything below it", which
+            // Java spells as a wildcard pattern.
+            Some(if domain_and_below {
+                format!("*.{host}")
+            } else {
+                host.to_string()
+            })
+        })
+        .collect();
+
+    if patterns.is_empty() {
+        None
+    } else {
+        Some(patterns.join("|"))
+    }
+}
+
+/// Drops a `:port` suffix Java cannot match on. Returns `None` for shapes it
+/// would be wrong to guess at (a bare IPv6 address).
+fn without_port(entry: &str) -> Option<String> {
+    if let Some(rest) = entry.strip_prefix('[') {
+        // `[::1]:8080` → `[::1]`
+        let (head, tail) = rest.split_once(']')?;
+        let tail = tail.trim_start_matches(':');
+        if tail.is_empty() || tail.chars().all(|c| c.is_ascii_digit()) {
+            return Some(format!("[{head}]"));
+        }
+        return None;
+    }
+
+    match entry.rsplit_once(':') {
+        Some((host, port))
+            if !host.contains(':')
+                && !port.is_empty()
+                && port.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            Some(host.to_string())
+        }
+        Some(_) => None,
+        None => Some(entry.to_string()),
+    }
+}
+
+/// Hides any `user:password@` in a URL, for anything a human will read.
+///
+/// `andx info`, `andx doctor` and error messages must never echo a proxy
+/// password, so they print the `scheme://host:port` form instead
+/// (`docs/security.md` §9).
+pub fn redact_credentials(url: &str) -> String {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return url.to_string();
+    };
+    if parsed.username().is_empty() && parsed.password().is_none() {
+        return url.to_string();
+    }
+    let host = parsed.host_str().unwrap_or_default();
+    match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
     }
 }
 
@@ -698,10 +890,13 @@ fn build_proxy(config: &ProxyConfig) -> Result<reqwest::Proxy> {
     let (_, selected) = config.selected().expect("caller checked is_empty");
 
     let mut proxy = reqwest::Proxy::all(selected).map_err(|err| {
-        Error::config(format!("invalid proxy URL `{selected}`"))
-            .why(err.to_string())
-            .hint("expected a URL like http://host:port or socks5://host:port")
-            .caused_by(err)
+        Error::config(format!(
+            "invalid proxy URL `{}`",
+            redact_credentials(selected)
+        ))
+        .why(err.to_string())
+        .hint("expected a URL like http://host:port or socks5://host:port")
+        .caused_by(err)
     })?;
 
     if let Some(no_proxy) = &config.no_proxy {

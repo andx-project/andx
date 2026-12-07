@@ -49,6 +49,12 @@ impl Options {
         Ok(crate::gradle::wrapper::user_gradle_home(self.gradle_user_home.as_deref())?.path)
     }
 
+    /// The JVM system properties every Java child (Gradle, sdkmanager) needs
+    /// so that `[proxy]` reaches them too (`docs/networking.md` §4.1).
+    pub fn java_proxy(&self) -> crate::gradle::JvmProperties {
+        crate::gradle::JvmProperties::from_proxy(&self.proxy)
+    }
+
     /// Builds a downloader configured with this invocation's network settings.
     pub fn downloader(&self, home: &AndxHome) -> Result<Downloader> {
         Downloader::with_options(
@@ -71,6 +77,8 @@ pub struct Environment {
     pub android_user_home: PathBuf,
     /// Directory used as `GRADLE_USER_HOME` — the wrapper's home, shared.
     pub gradle_user_home: PathBuf,
+    /// Effective proxy, exported to children that read the environment.
+    pub proxy: crate::net::ProxyConfig,
 }
 
 impl Environment {
@@ -97,6 +105,9 @@ impl Environment {
             "GRADLE_USER_HOME".to_string(),
             self.gradle_user_home.display().to_string(),
         ));
+        // Gradle ignores these, but `android sdk` and other HTTP(S)_PROXY-aware
+        // tools need them when the proxy comes from `[proxy]` alone.
+        pairs.extend(self.proxy.env_pairs());
         pairs
     }
 }
@@ -280,6 +291,7 @@ pub fn ensure_sdk(
         &ensure_sdk_jdk_present(home, manifest)?,
         &home.state(),
         &missing,
+        &options.proxy,
         true,
         &|message| ui.debug(message),
     )?;
@@ -325,6 +337,7 @@ pub fn resolve(
     Ok(Environment {
         android_user_home: home.state(),
         gradle_user_home: options.gradle_user_home()?,
+        proxy: options.proxy.clone(),
         home,
         jdk,
         sdk,
@@ -463,6 +476,11 @@ mod tests {
         let env = Environment {
             android_user_home: PathBuf::from("/andx/state"),
             gradle_user_home: PathBuf::from("/home/user/.gradle"),
+            proxy: crate::net::ProxyConfig {
+                https: Some("http://proxy.corp:3128".into()),
+                no_proxy: Some("localhost".into()),
+                ..crate::net::ProxyConfig::default()
+            },
             home,
             jdk: JdkInstallation {
                 home: PathBuf::from("/jdk21"),
@@ -489,6 +507,10 @@ mod tests {
         assert_eq!(get("JAVA_HOME"), "/jdk21");
         assert_eq!(get("ANDROID_HOME"), "/sdk");
         assert_eq!(get("ANDROID_SDK_ROOT"), "/sdk");
+        // Children that read the environment get the proxy; Gradle ignores these
+        // and takes the `-D` properties instead (`docs/networking.md` §4.1).
+        assert_eq!(get("HTTPS_PROXY"), "http://proxy.corp:3128");
+        assert_eq!(get("NO_PROXY"), "localhost");
         assert_eq!(get("ANDROID_SDK_HOME"), "/andx/state");
         assert_eq!(get("ANDROID_USER_HOME"), "/andx/state/.android");
         assert_eq!(get("GRADLE_USER_HOME"), "/home/user/.gradle");

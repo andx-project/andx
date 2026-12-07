@@ -236,11 +236,67 @@ fn single_directory(staging: &Path) -> Result<PathBuf> {
 ///
 /// Output is inherited so the user sees Gradle's own progress; the exit status
 /// is returned for the caller to map onto an andx exit code.
+/// Extra JVM system properties for one Gradle invocation.
+///
+/// Java tools ignore `HTTP(S)_PROXY`, so a proxy has to arrive as `-D`. The
+/// split matters: `visible` goes on the command line, while `secret` travels
+/// through `GRADLE_OPTS` so a password never lands in argv, in `ps`, or in the
+/// `command:` line printed when Gradle fails (`docs/networking.md` §4.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JvmProperties {
+    pub visible: Vec<(String, String)>,
+    pub secret: Vec<(String, String)>,
+}
+
+impl JvmProperties {
+    /// The properties for an effective proxy; empty when connecting directly.
+    pub fn from_proxy(proxy: &crate::net::ProxyConfig) -> Self {
+        match proxy.for_java() {
+            Some(java) => Self {
+                visible: java.visible,
+                secret: java.secret,
+            },
+            None => Self::default(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.visible.is_empty() && self.secret.is_empty()
+    }
+
+    /// `-Dkey=value` arguments, safe to show.
+    pub fn args(&self) -> Vec<String> {
+        self.visible
+            .iter()
+            .map(|(key, value)| format!("-D{key}={value}"))
+            .collect()
+    }
+
+    /// `GRADLE_OPTS` carrying the secret properties.
+    ///
+    /// Appends to whatever the caller inherited: replacing it would silently drop
+    /// the user's own JVM options.
+    pub fn gradle_opts(&self, inherited: Option<&str>) -> Option<String> {
+        if self.secret.is_empty() {
+            return None;
+        }
+        let mut opts = inherited.unwrap_or_default().trim().to_string();
+        for (key, value) in &self.secret {
+            if !opts.is_empty() {
+                opts.push(' ');
+            }
+            opts.push_str(&format!("-D{key}={value}"));
+        }
+        Some(opts)
+    }
+}
+
 pub fn invoke(
     gradle_bin: &Path,
     project_dir: &Path,
     args: &[String],
     env: &[(String, String)],
+    properties: &JvmProperties,
     offline: bool,
     stdout_to_stderr: bool,
 ) -> Result<std::process::ExitStatus> {
@@ -253,6 +309,15 @@ pub fn invoke(
     }
     for (key, value) in env {
         spec = spec.env(key.clone(), value.clone());
+    }
+
+    // Proxy as JVM properties: Gradle reads system properties, not the env.
+    let property_args = properties.args();
+    if !property_args.is_empty() {
+        spec = spec.args(property_args.iter().map(String::as_str));
+    }
+    if let Some(opts) = properties.gradle_opts(std::env::var("GRADLE_OPTS").ok().as_deref()) {
+        spec = spec.env("GRADLE_OPTS", opts);
     }
 
     // `--json` keeps stdout for the document; Gradle's task log goes to stderr.
@@ -276,6 +341,7 @@ pub fn generate_wrapper(
     project_dir: &Path,
     version: &str,
     env: &[(String, String)],
+    properties: &JvmProperties,
 ) -> Result<()> {
     let mut spec = CommandSpec::new(gradle_bin)
         .current_dir(project_dir)
@@ -290,6 +356,13 @@ pub fn generate_wrapper(
 
     for (key, value) in env {
         spec = spec.env(key.clone(), value.clone());
+    }
+    let property_args = properties.args();
+    if !property_args.is_empty() {
+        spec = spec.args(property_args.iter().map(String::as_str));
+    }
+    if let Some(opts) = properties.gradle_opts(std::env::var("GRADLE_OPTS").ok().as_deref()) {
+        spec = spec.env("GRADLE_OPTS", opts);
     }
 
     let output = run_capture(&spec)?;
@@ -458,5 +531,43 @@ mod tests {
             "got: {err}"
         );
         assert!(!home.gradle("bad").exists());
+    }
+
+    #[test]
+    fn proxy_properties_are_split_between_argv_and_gradle_opts() {
+        let config = crate::net::ProxyConfig {
+            https: Some("http://user:pw@proxy.corp:3128".into()),
+            ..crate::net::ProxyConfig::default()
+        };
+        let props = JvmProperties::from_proxy(&config);
+
+        assert!(
+            props
+                .args()
+                .iter()
+                .any(|a| a == "-Dhttps.proxyHost=proxy.corp")
+        );
+        assert!(props.args().iter().any(|a| a == "-Dhttps.proxyPort=3128"));
+        assert!(
+            !props.args().iter().any(|a| a.contains("pw")),
+            "the password must not reach argv: {:?}",
+            props.args()
+        );
+
+        // The secret half is appended to whatever the caller inherited.
+        let opts = props.gradle_opts(Some("-Xmx1g")).expect("credentials");
+        assert!(
+            opts.starts_with("-Xmx1g "),
+            "inherited options survive: {opts}"
+        );
+        assert!(opts.contains("-Dhttps.proxyPassword=pw"), "{opts}");
+    }
+
+    #[test]
+    fn without_a_proxy_gradle_gets_nothing() {
+        let props = JvmProperties::from_proxy(&crate::net::ProxyConfig::default());
+        assert!(props.is_empty());
+        assert!(props.args().is_empty());
+        assert_eq!(props.gradle_opts(None), None);
     }
 }

@@ -54,24 +54,30 @@ pub struct Downloader {
 - **选择规则**：固定顺序 `HTTPS_PROXY` → `HTTP_PROXY` → `ALL_PROXY`，取第一个非空值，**与目标 URL 的协议无关**。理由是 andx 只走 https，而仍有很多环境只导出 `HTTP_PROXY`；按协议严格匹配会让这类用户突然失去代理。`andx info` 与 `andx doctor` 打印的就是这条规则的执行结果（含来源），所以报告与真实行为不会各说各话。
 - 全局配置可显式覆盖：`[proxy] http` / `https` / `socks5` / `no_proxy` / `ca_cert`，**逐字段**覆盖，未设置的字段保留环境值。`ca_cert` 是**追加**信任的根证书，对直连与代理同样生效。
 
-### 4.1 代理只作用于 andx 自己
+### 4.1 代理覆盖哪些子进程
 
-`[proxy]` 和 `*_PROXY` 都只影响 andx 自己的 HTTP 客户端（JDK、Gradle 分发、cmdline-tools、SDK 与兼容元数据）。子进程只会继承**环境变量**，andx 不会把 `[proxy]` 导出成环境变量：
+andx 不只自己用代理，还会把它交给子进程。Java 工具（Gradle、`sdkmanager`）**完全不读** `HTTP(S)_PROXY`（实测：导出后依赖解析照样直连），只认 JVM 系统属性，所以两条路径分别处理：
 
-| 谁在下载 | 读 `*_PROXY` 环境变量 | 读 `[proxy]` 配置 |
-|---|---|---|
-| andx 自己 | ✅ | ✅ |
-| `android sdk`（cmdline-tools 23+） | ✅（其二进制显式读取这三个变量） | ❌ |
-| Gradle（AGP / Compose 依赖） | ❌（Java 只认系统属性） | ❌ |
-| 旧版 `sdkmanager`（Java） | ❌ | ❌ |
+| 谁在下载 | 怎么拿到代理 |
+|---|---|
+| andx 自己 | `[proxy]` / `*_PROXY` |
+| Gradle（AGP / Compose 依赖） | andx 用 `-Dhttps.proxyHost`/`-Dhttps.proxyPort`/`-D…nonProxyHosts` 注入 |
+| `android sdk`（cmdline-tools 23+） | andx 把 `HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` 导出给子进程 |
+| 旧版 `sdkmanager`（Java） | ❌ 既不读环境变量，也无法注入（已知限制） |
+| 你手动跑的 `./gradlew` | ❌ 不经过 andx，需要自己配 `gradle.properties` |
 
-因此**只用 `[proxy]` 配置时**，`andx init` 和工具链下载都正常，但 `andx build` 拉依赖会直连并失败。`andx doctor` 检测到"只有 `[proxy]`、环境里没有任何代理变量"时会给出提示。补法：
+细节：
+
+- `no_proxy` 会转换成 Java 的 `nonProxyHosts` 格式：`|` 分隔、前导点变成 `*.` 通配（`.corp.example` → `*.corp.example`）；**带端口的条目会去掉端口，CIDR 条目会被丢弃**（Java 不支持这两种写法）。
+- 代理 URL 里带凭据时（`http://user:pass@host:port`），`proxyUser`/`proxyPassword` 走 `GRADLE_OPTS` 而不是命令行，避免密码出现在 `ps` 与失败时打印的 `command:` 行里。
+- SOCKS5 对 Gradle 是**尽力而为**：Java 只有一个 `socksProxyHost`，是否生效取决于 Gradle 的 HTTP 客户端。
+- 只有**自己手动**跑 `./gradlew` 时才需要：
 
 ```properties
-# ~/.gradle/gradle.properties —— andx build 与 ./gradlew 共用（cache.md §7）
+# ~/.gradle/gradle.properties
 systemProp.https.proxyHost=proxy.corp.example
 systemProp.https.proxyPort=8080
-systemProp.https.nonProxyHosts=localhost|127.0.0.1
+systemProp.https.nonProxyHosts=localhost|*.corp.example
 systemProp.http.proxyHost=proxy.corp.example
 systemProp.http.proxyPort=8080
 ```

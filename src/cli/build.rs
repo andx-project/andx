@@ -156,6 +156,7 @@ pub fn ensure_and_build(ui: &Ui, opts: &GlobalOptions, release: bool) -> Result<
         &cwd,
         &args,
         &environment.env_pairs(),
+        &options.java_proxy(),
         options.offline,
         ui.json(),
     )?;

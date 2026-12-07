@@ -87,6 +87,7 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
 ## 9. 日志与隐私
 
 - `state/last-error.log` 记录失败诊断；默认**不**记录网络请求 URL 的查询参数与代理凭据。
+- 代理密码也不进入**命令行**：注入 Gradle 时 `proxyUser`/`proxyPassword` 走 `GRADLE_OPTS`（环境变量），因此不会出现在 `ps` 与他人可见的 `command:` 行里；`andx info`/`doctor` 打印代理时隐去凭据，只显示 `scheme://host:port`（`ProxyConfig::for_java` 也把凭据放进 secret 一半，不进 argv）。
 - 代理 URL 中若含密码，写入日志前脱敏。
 - 不上报任何遥测。
 

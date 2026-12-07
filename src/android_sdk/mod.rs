@@ -446,6 +446,7 @@ pub fn install_packages(
     java_home: &Path,
     user_home: &Path,
     packages: &[Package],
+    proxy: &crate::net::ProxyConfig,
     accept_license: bool,
     ui: &dyn Fn(&str),
 ) -> Result<Vec<Package>> {
@@ -473,7 +474,10 @@ pub fn install_packages(
         license::accept_all(&sdk.root)?;
     }
 
-    let env = sdk.root.env_pairs(java_home, user_home);
+    let mut env = sdk.root.env_pairs(java_home, user_home);
+    // The modern `android sdk` reads these; `sdkmanager` (Java) does not, which
+    // is documented as a legacy limitation (networking.md §4.1).
+    env.extend(proxy.env_pairs());
     let spec = apply_env(cli.install_command(sdk.root.path(), &missing), &env);
 
     ui(&format!(

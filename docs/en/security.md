@@ -87,6 +87,7 @@ download(.part) → verify → promote(cache/dlcache) → extract(tmp/) → vali
 ## 9. Logging & Privacy
 
 - `state/last-error.log` records failure diagnostics; by default **no** query params of request URLs or proxy credentials are logged.
+- A proxy password never reaches a **command line** either: when the proxy is injected into Gradle, `proxyUser`/`proxyPassword` travel through `GRADLE_OPTS` (environment), so they do not appear in `ps` or in the `command:` line shown to others; `andx info`/`doctor` redact credentials and print `scheme://host:port` only (the Java mapping keeps the credential in its `secret` half, out of argv).
 - Proxy URLs containing passwords are redacted before logging.
 - No telemetry.
 

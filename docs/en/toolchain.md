@@ -196,6 +196,8 @@ andx run   →  [ensure + build] → adb install → am start
 
 Environment injection: `JAVA_HOME=<jdk>`, `ANDROID_HOME=<sdk>`, `ANDROID_SDK_ROOT=<sdk>` (both set for legacy tools), `GRADLE_USER_HOME=<env var | [gradle] user_home | ~/.gradle>` (shared with `./gradlew`, see cache.md §7).
 
+Proxy (networking.md §4.1): the effective proxy reaches Gradle as **`-Dhttps.proxyHost` / `-Dhttps.proxyPort` / `-D…nonProxyHosts`** — Java reads system properties, never `HTTP(S)_PROXY` (measured: exporting the variables left dependency resolution direct) — and credentials travel as `proxyUser`/`proxyPassword` through `GRADLE_OPTS` so they stay out of argv. `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` are also exported to child processes, so tools like `android sdk` use the same proxy. The `gradle wrapper` call in `andx init` gets the same treatment.
+
 ## 6. How AGP/Kotlin Versions Relate to andx.toml
 
 - `[agp] version` and `[kotlin] version` are written into the generated version catalog (`gradle/libs.versions.toml`).
