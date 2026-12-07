@@ -86,6 +86,11 @@ impl Package {
         self.kind
     }
 
+    /// Raw package name without the family prefix, e.g. `android-37.0`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Name as the legacy CLI expects it.
     pub fn legacy_name(&self) -> String {
         if self.kind.has_version_suffix() {

@@ -509,15 +509,25 @@ pub fn install_packages(
         .map(|p| p.display_name())
         .collect();
     if !still_missing.is_empty() {
+        // `android sdk` exits 0 when it does not know a package name: it prints
+        // `Package platforms/android-37 not found.` and returns success, so the
+        // exit code alone proves nothing. Quote it — its words are the only
+        // evidence of *why* nothing was installed.
+        let said = tail(&output.combined(), 12);
+        let why = if said.is_empty() {
+            format!(
+                "expected directories under {} did not appear",
+                sdk.root.path().display()
+            )
+        } else {
+            format!("the SDK CLI said:\n{said}")
+        };
         return Err(Error::environment(format!(
-            "the SDK CLI reported success but {} is still missing",
+            "the SDK CLI did not install {}",
             still_missing.join(", ")
         ))
-        .why(format!(
-            "expected directories under {} did not appear",
-            sdk.root.path().display()
-        ))
-        .hint("run andx doctor"));
+        .why(why)
+        .hint("andx doctor"));
     }
 
     Ok(missing)
@@ -648,6 +658,53 @@ mod tests {
         assert!(
             !install.contains(';'),
             "modern CLI rejects ';' names: {install}"
+        );
+    }
+
+    /// `android sdk` exits 0 for a package name it does not know, so the exit
+    /// code proves nothing. The message it printed is the only evidence of why
+    /// nothing was installed, and it must reach the user unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn an_uninstalled_package_is_reported_with_the_cli_words() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("cmdline-tools").join("latest").join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let path = bin.join(crate::process::exe_name("android"));
+        std::fs::write(
+            &path,
+            "#!/bin/sh\necho 'Package platforms/android-37 not found.'\nexit 0\n",
+        )
+        .expect("write");
+        crate::process::make_executable(&path).expect("chmod");
+
+        let sdk = SdkInstallation {
+            root: SdkRoot::at(dir.path()),
+            cli: SdkCli::detect(dir.path()),
+            source: SdkSource::AndxManaged,
+        };
+        let packages = vec![Package::platform(package::test_api(37, 0))];
+        let err = install_packages(
+            &sdk,
+            Path::new("/jdk"),
+            Path::new("/home/u"),
+            &packages,
+            &crate::net::ProxyConfig::default(),
+            false,
+            &|_| {},
+        )
+        .expect_err("nothing was installed");
+
+        assert!(
+            err.summary()
+                .contains("did not install Android platform 37.0"),
+            "{}",
+            err.summary()
+        );
+        let why = err.why_text().unwrap_or_default();
+        assert!(
+            why.contains("Package platforms/android-37 not found."),
+            "the CLI output must be quoted: {why}"
         );
     }
 

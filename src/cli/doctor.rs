@@ -230,9 +230,43 @@ pub fn execute(ui: &Ui, opts: &GlobalOptions) -> Result<()> {
             report.ok("Android SDK", sdk.root.path().display().to_string());
             let summary = android_sdk::installed_summary(&sdk.root);
 
-            match summary.platforms.last() {
-                Some(platform) => report.ok("Platform", platform.clone()),
-                None => report.problem("platform", "Platform", "none installed"),
+            // With a project, name the platform AGP will look for
+            // (`android-37.0`), not whichever directory sorts last: "installed
+            // android-37.2" next to "missing Android platform 37" reads like a
+            // contradiction even though both rows are true.
+            match manifest.as_ref() {
+                Some(manifest) => {
+                    let needed =
+                        android_sdk::package::Package::platform(manifest.android.compile_sdk());
+                    if needed.is_installed(sdk.root.path()) {
+                        report.ok(
+                            "Platform",
+                            format!(
+                                "{} (compileSdk {})",
+                                needed.name(),
+                                manifest.android.compile_sdk()
+                            ),
+                        );
+                    } else {
+                        report.problem(
+                            "platform",
+                            "Platform",
+                            format!(
+                                "missing {} (installed: {})",
+                                needed.name(),
+                                if summary.platforms.is_empty() {
+                                    "none".to_string()
+                                } else {
+                                    summary.platforms.join(", ")
+                                }
+                            ),
+                        );
+                    }
+                }
+                None => match summary.platforms.last() {
+                    Some(platform) => report.ok("Platform", platform.clone()),
+                    None => report.problem("platform", "Platform", "none installed"),
+                },
             }
 
             match summary.build_tools.last() {

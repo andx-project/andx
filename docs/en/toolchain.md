@@ -29,7 +29,8 @@ project, `assembleDebug` succeeded) — it is measured, not assumed.
    - the first run downloads the `android` CLI and needs a **writable `$HOME` and `ANDROID_USER_HOME`**, otherwise it fails with `Failed to create output file / Read-only file system`;
    - it prints a ToS and metrics notice; `--no-metrics` suppresses the latter.
 2. **Package separator changed**: `--list` prints `/` (`build-tools/37.0.0`, `platforms/android-37.2`); installation accepts both `;` and `/`. andx uses `;` internally (older-tool compatible) and `/` for display.
-3. **Minor API levels**: `platforms;android-37` does not exist; only `platforms;android-37.2`. On the AGP side use `compileSdk = 37` plus `compileSdkMinor = 2`.
+3. **Minor API levels**: from API 37 the base platform itself carries the minor version. The repository publishes `platforms;android-37.0`, `-37.1` and `-37.2`; there is no `platforms;android-37`. AGP resolves `compileSdk = 37` to the hash string **`android-37.0`** (measured: building against each level and reading AGP's `Failed to find target with hash string …` — 34/35/36 stay bare, `36` + `compileSdkMinor = 1` gives `android-36.1`, 38 gives `android-38.0`; the repository never published an `android-36.0`). andx derives the package name from that rule (`MINOR_VERSIONED_API_LEVEL`, `config::model`) and installs exactly what AGP will look for. On the AGP side use `compileSdk = 37` plus `compileSdkMinor = 2` (and note `Minor versions are only supported for API 36 and above` — AGP rejects a minor below 36).
+   `android sdk` prints `Package platforms/android-37 not found.` and still exits **0**, so `andx` never trusts the exit code alone: it verifies the directory afterwards and reports the CLI's own words when the package did not appear (2026-12-07).
 4. **androidx enforces a compileSdk floor**: compose-ui 1.13.0 requires ≥ 37.1, core-ktx 1.19.1 and lifecycle 2.11.1 require ≥ 37, so compileSdk 36 fails outright.
 5. **Old cmdline-tools are unusable**: the system copy (12.0) cannot fetch remote manifests (`Failed to download any source lists`); andx must ship 23.0.
 
@@ -210,7 +211,7 @@ Proxy (networking.md §4.1): the effective proxy reaches Gradle as **`-Dhttps.pr
 |---|---|
 | OS | Supported platform (Linux x86_64 MVP) |
 | JDK | Exists and 17 ≤ major ≤ current Gradle's supported maximum; matches or exceeds `[jdk] version` |
-| Android SDK | Exists and contains `platforms;android-<compile_sdk>` |
+| Android SDK | Exists and contains the platform package AGP asks for: `platforms;android-37.0` for `compileSdk = 37`, `android-36` for 36 and below (`doctor` names that package and lists what is installed) |
 | Build Tools | `build-tools;<build_tools>` installed |
 | platform-tools | `adb` present |
 | Emulator | `emulator` and the matching system-image installed (needed for `andx run` no-device guidance); KVM availability reported separately |

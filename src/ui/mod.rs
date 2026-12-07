@@ -189,7 +189,13 @@ impl Ui {
         eprintln!("{cross} {}", self.paint(style::BOLD, err.summary()));
 
         if let Some(why) = err.why_text() {
-            eprintln!("  {}: {why}", messages.why);
+            // A `why` can quote a tool's own output; keep its continuation
+            // lines aligned with the first instead of at the left margin.
+            let mut lines = why.lines();
+            eprintln!("  {}: {}", messages.why, lines.next().unwrap_or_default());
+            for line in lines {
+                eprintln!("    {line}");
+            }
         }
 
         let (fix_label, fix_detail) = match err.fix() {

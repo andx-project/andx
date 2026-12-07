@@ -566,6 +566,59 @@ fn doctor_without_a_toolchain_fails_with_actionable_output() {
 }
 
 #[test]
+fn doctor_names_the_platform_the_project_needs() {
+    let sandbox = Sandbox::new();
+    // A hermetic SDK that has 37.2 but not the 37.0 a `compileSdk = 37`
+    // project asks for: the row must name the missing one.
+    let sdk = sandbox.root().join("sdk");
+    for dir in [
+        "platforms/android-37.2",
+        "build-tools/36.0.0",
+        "platform-tools",
+        "cmdline-tools/latest/bin",
+        "licenses",
+    ] {
+        std::fs::create_dir_all(sdk.join(dir)).expect("mkdir");
+    }
+    std::fs::write(sdk.join("platform-tools").join("adb"), b"adb").expect("adb");
+    for name in ["android-sdk-license", "android-sdk-preview-license"] {
+        std::fs::write(sdk.join("licenses").join(name), b"accepted\n").expect("license");
+    }
+    let cli = sdk
+        .join("cmdline-tools")
+        .join("latest")
+        .join("bin")
+        .join("android");
+    std::fs::write(&cli, "#!/bin/sh\nexit 0\n").expect("cli");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    let work = sandbox.work();
+    std::fs::write(
+        work.join("andx.toml"),
+        "[project]\nname = \"probe\"\n\n[android]\ncompile_sdk = 37\n",
+    )
+    .expect("manifest");
+
+    let output = sandbox.run_with_env(
+        &work,
+        &["doctor", "--offline", "--no-install"],
+        &[("ANDROID_HOME", sdk.to_str().expect("utf8"))],
+    );
+    // Warnings go to stderr, so read both streams (as `andx doctor` prints them
+    // interleaved on a terminal).
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("missing android-37.0 (installed: android-37.2)"),
+        "{text}"
+    );
+    assert!(text.contains("missing Android platform 37.0"), "{text}");
+}
+
+#[test]
 fn doctor_verifies_the_default_toolchain_from_the_builtin_matrix() {
     let sandbox = Sandbox::new();
     let work = sandbox.work();

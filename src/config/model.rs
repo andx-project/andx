@@ -67,6 +67,16 @@ impl ProjectMode {
     }
 }
 
+/// First API level whose base platform is published *with* a minor version.
+///
+/// The SDK repository has `platforms;android-36` and `platforms;android-37.0`,
+/// but no `platforms;android-37`: from 37 on, even the base release carries a
+/// `.0`. Measured against AGP 9.5.3 — `compileSdk = 37` makes AGP ask for the
+/// hash string `android-37.0`, and `compileSdk = 38` asks for `android-38.0`.
+/// Levels below this keep the bare `android-36` form, and the repository never
+/// published an `android-36.0` either.
+pub const MINOR_VERSIONED_API_LEVEL: u32 = 37;
+
 /// Android API level, optionally carrying the minor version Android now ships
 /// (`37` or `37.2`).
 ///
@@ -109,10 +119,18 @@ impl ApiLevel {
         Some(Self::new(major, minor))
     }
 
-    /// The platform package name sdkmanager uses, e.g. `platforms;android-37.2`.
+    /// The platform package name the SDK CLIs use, e.g. `platforms;android-37.2`.
+    ///
+    /// The name has to be the one AGP looks for, not the one a human would
+    /// invent: `compileSdk = 37` resolves to `android-37.0`, and installing
+    /// `platforms;android-37` would silently do nothing (the package does not
+    /// exist, and `android sdk` exits 0 while saying so).
     pub fn platform_package(self) -> String {
         match self.minor {
             Some(minor) => format!("platforms;android-{}.{minor}", self.major),
+            None if self.major >= MINOR_VERSIONED_API_LEVEL => {
+                format!("platforms;android-{}.0", self.major)
+            }
             None => format!("platforms;android-{}", self.major),
         }
     }
@@ -543,9 +561,41 @@ mod tests {
             "platforms;android-37.2"
         );
         assert_eq!(
+            ApiLevel::new(36, Some(1)).platform_package(),
+            "platforms;android-36.1"
+        );
+        assert_eq!(
             ApiLevel::new(36, None).platform_package(),
             "platforms;android-36"
         );
+    }
+
+    /// The names AGP itself looks for, measured with AGP 9.5.3 by asking it to
+    /// build against each level and reading the "Failed to find target with hash
+    /// string ..." line.
+    #[test]
+    fn platform_package_matches_the_names_agp_asks_for() {
+        for (level, expected) in [
+            (ApiLevel::new(34, None), "platforms;android-34"),
+            (ApiLevel::new(35, None), "platforms;android-35"),
+            (ApiLevel::new(36, None), "platforms;android-36"),
+            (ApiLevel::new(36, Some(1)), "platforms;android-36.1"),
+            (ApiLevel::new(37, None), "platforms;android-37.0"),
+            (ApiLevel::new(37, Some(2)), "platforms;android-37.2"),
+            (ApiLevel::new(38, None), "platforms;android-38.0"),
+        ] {
+            assert_eq!(level.platform_package(), expected);
+        }
+    }
+
+    /// `compile_sdk = 37.0` and `compile_sdk = 37` are the same request, and
+    /// both must land on the `android-37.0` package.
+    #[test]
+    fn explicit_zero_minor_is_the_same_level() {
+        let parsed = ApiLevel::parse("37.0").expect("parse");
+        assert_eq!(parsed, ApiLevel::new(37, None));
+        assert_eq!(parsed.platform_package(), "platforms;android-37.0");
+        assert_eq!(parsed.to_string(), "37");
     }
 
     #[test]

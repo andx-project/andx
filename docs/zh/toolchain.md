@@ -28,7 +28,8 @@
    - 首次运行会自动下载/安装 `android` CLI，需要**可写的 `$HOME` 与 `ANDROID_USER_HOME`**，否则报 `Failed to create output file / Read-only file system`；
    - 会打印 ToS 与 metrics 提示，可用 `--no-metrics` 抑制。
 2. **包名分隔符变了**：`--list` 输出使用 `/`（`build-tools/37.0.0`、`platforms/android-37.2`），安装时 `;` 与 `/` 均可用。andx 内部统一用 `;`（兼容旧版），对外展示用 `/`。
-3. **minor API 版本**：`platforms;android-37` 不存在，只有 `platforms;android-37.2`；AGP 侧用 `compileSdk = 37` + `compileSdkMinor = 2`。
+3. **minor API 版本**：从 API 37 起基座平台本身就带 minor。仓库里是 `platforms;android-37.0`、`-37.1`、`-37.2`，**没有** `platforms;android-37`。AGP 把 `compileSdk = 37` 解析成哈希串 **`android-37.0`**（实测：逐层构建并读 AGP 的 `Failed to find target with hash string …`——34/35/36 不带点，`36` + `compileSdkMinor = 1` 得到 `android-36.1`，38 得到 `android-38.0`；仓库从未发布过 `android-36.0`）。andx 按这条规则生成包名（`config::model` 的 `MINOR_VERSIONED_API_LEVEL`），装的正是 AGP 要找的那个。AGP 侧写法是 `compileSdk = 37` + `compileSdkMinor = 2`（另外 AGP 明确拒绝 36 以下的 minor：`Minor versions are only supported for API 36 and above`）。
+   `android sdk` 找不到包时会打印 `Package platforms/android-37 not found.` 却仍返回 **0**，所以 andx 不只看退出码：装完再验目录，没出现就把 CLI 的原话如实报出来（2026-12-07）。
 4. **androidx 强制 compileSdk 下限**：compose-ui 1.13.0 要求 ≥ 37.1，core-ktx 1.19.1 与 lifecycle 2.11.1 要求 ≥ 37，因此 compileSdk 36 会直接构建失败。
 5. **旧 cmdline-tools 不可用**：系统自带的 12.0 无法拉取远程 manifest（`Failed to download any source lists`），andx 必须自带 23.0。
 
@@ -205,7 +206,7 @@ andx run   →  [确保 + build] → adb install → am start
 |---|---|
 | OS | 支持的平台（Linux x86_64 MVP） |
 | JDK | 存在且 17 ≤ major ≤ 当前 Gradle 支持上限；与 `[jdk] version` 一致或更高 |
-| Android SDK | 存在且含 `platforms;android-<compile_sdk>` |
+| Android SDK | 存在且含 AGP 实际要找的平台包：`compileSdk = 37` 对应 `platforms;android-37.0`，36 及以下对应 `android-36`（`doctor` 显示该包名，并列出已安装的平台） |
 | Build Tools | `build-tools;<build_tools>` 已安装 |
 | platform-tools | `adb` 存在 |
 | Emulator | `emulator` 与对应 system-image 已安装（`andx run` 无设备引导时需要）；KVM 可用性单独标注 |
