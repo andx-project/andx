@@ -1,6 +1,6 @@
 # andx Roadmap
 
-> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's import, cache/SDK management, wrapper pre-seeding, `--json` and online compatibility supplements delivered (latest release v0.4.2)
+> Status: Phase 0 review approved (2026-12-02); Phase 1 released as v0.1.2; Phase 2's import, cache/SDK management, wrapper pre-seeding, `--json`, online compatibility supplements and proxy injection delivered (latest release v0.5.0)
 > Related docs: all docs/
 
 ## 1. Phase Overview
